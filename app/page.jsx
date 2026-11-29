@@ -537,28 +537,38 @@ export default function Table() {
         * {
           box-sizing: border-box;
         }
+        html,
         body {
-          font-family: "Roboto", Arial, Helvetica, sans-serif;
+          max-width: 100%;
+          overflow-x: hidden;
+        }
+        body {
+          font-family: -apple-system, BlinkMacSystemFont, "Roboto", Arial, Helvetica, sans-serif;
           color: #1f2937;
-          background-color: #ffffff;
+          background-color: #f8fafc;
           margin: 0;
-          padding: 16px;
+          padding: 12px;
         }
         #table-container {
-          width: 98%;
-          overflow: auto;
+          width: 100%;
+          overflow-x: auto;
+          background-color: #ffffff;
+          border: 1px solid #e5e7eb;
+          border-radius: 10px;
+          padding: 12px;
         }
         #table-container > div:first-child {
           margin-bottom: 12px;
         }
         #table-container > div:first-child input {
-          max-width: 320px;
+          max-width: 360px;
           margin-bottom: 0;
         }
         #table-container + div {
           display: flex;
           justify-content: center;
           align-items: center;
+          flex-wrap: wrap;
           gap: 6px;
           margin-top: 12px;
         }
@@ -568,27 +578,30 @@ export default function Table() {
           font-size: 14px;
         }
         #myTable {
-          font-family: Arial, Helvetica, sans-serif;
+          font-family: inherit;
           border-collapse: collapse;
           width: 100%;
           height: auto;
-          overflow-y: auto;
-          overflow-x: hidden;
         }
         #myTable td,
         #myTable th {
-          border: 1px solid #ddd;
-          padding: 8px;
+          border: 1px solid #e5e7eb;
+          padding: 9px 10px;
+          font-size: 14px;
+        }
+        #myTable tr {
+          cursor: pointer;
+          transition: background-color 0.15s ease;
         }
         #myTable tr:nth-child(even) {
-          background-color: #f2f2f2;
+          background-color: #f9fafb;
         }
         #myTable tr:hover {
-          background-color: #ddd;
+          background-color: #ecfdf5;
         }
         #myTable th {
-          padding-top: 12px;
-          padding-bottom: 12px;
+          padding-top: 11px;
+          padding-bottom: 11px;
           text-align: left;
           background-color: #04aa6d;
           color: white;
@@ -599,22 +612,30 @@ export default function Table() {
           display: none;
         }
         .error-row {
-          color: red;
+          color: #dc2626;
+          background-color: #fef2f2 !important;
         }
         .cell {
-          height: 55px;
-          overflow: hidden;
+          max-height: 55px;
           overflow-y: auto;
         }
         form#myForm {
-          margin-top: 22px;
-          padding: 18px 20px;
+          width: 100%;
+          max-width: 100%;
+          margin-top: 18px;
+          padding: 16px;
           border: 1px solid #e5e7eb;
-          border-radius: 8px;
-          background-color: #fafafa;
+          border-radius: 12px;
+          background-color: #ffffff;
+          box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
         }
         form#myForm > div {
+          width: 100%;
+          max-width: 100%;
           margin-bottom: 14px;
+        }
+        form#myForm > div:last-child {
+          margin-bottom: 0;
         }
         form#myForm label {
           display: block;
@@ -627,14 +648,15 @@ export default function Table() {
         form#myForm div label:has(input[type="checkbox"]) {
           display: inline-flex;
           align-items: center;
-          gap: 6px;
+          gap: 7px;
           font-weight: 400;
-          margin-right: 14px;
+          font-size: 14px;
+          margin-right: 10px;
           margin-bottom: 6px;
           cursor: pointer;
-          padding: 4px 10px;
+          padding: 7px 12px;
           border: 1px solid #d1d5db;
-          border-radius: 6px;
+          border-radius: 8px;
           background-color: #ffffff;
           transition: background-color 0.2s ease, border-color 0.2s ease;
         }
@@ -647,26 +669,36 @@ export default function Table() {
           margin-top: 4px;
         }
         form#myForm + div {
+          width: 100%;
+          max-width: 100%;
           margin-top: 14px;
-          padding: 12px 16px;
+          padding: 14px 16px;
           border: 1px solid #e5e7eb;
-          border-radius: 8px;
-          background-color: #f9fafb;
+          border-radius: 12px;
+          background-color: #ffffff;
+          box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
         }
         form#myForm + div p {
-          margin: 0 0 10px 0;
+          margin: 0 0 12px 0;
           font-size: 14px;
+          line-height: 1.45;
           color: #065f46;
+          background-color: #ecfdf5;
+          padding: 8px 12px;
+          border-radius: 8px;
+          border: 1px solid #a7f3d0;
         }
         input,
         select,
         textarea {
-          font-family: "Roboto", Arial, Helvetica, sans-serif;
-          font-size: 14px;
+          font-family: inherit;
+          font-size: 16px;
+          line-height: 1.4;
           color: #111827;
           background-color: #ffffff;
           border: 1px solid #cbd5e1;
-          border-radius: 6px;
+          border-radius: 8px;
+          max-width: 100%;
           transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
         }
         input:focus,
@@ -685,9 +717,25 @@ export default function Table() {
         input[type="url"],
         input[type="time"],
         select {
+          display: block;
           width: 100%;
-          padding: 9px 12px;
-          margin-bottom: 8px;
+          min-width: 0;
+          height: 42px;
+          padding: 8px 12px;
+          margin-bottom: 6px;
+        }
+        /* Khắc phục lỗi iOS Safari làm tràn khung và căn giữa chữ ở input date / time / select */
+        input[type="date"],
+        input[type="datetime-local"],
+        input[type="time"] {
+          -webkit-appearance: none;
+          appearance: none;
+          text-align: left;
+        }
+        input[type="date"]::-webkit-date-and-time-value,
+        input[type="datetime-local"]::-webkit-date-and-time-value,
+        input[type="time"]::-webkit-date-and-time-value {
+          text-align: left;
         }
         input[readonly] {
           background-color: #f3f4f6;
@@ -696,25 +744,30 @@ export default function Table() {
         }
         input[type="checkbox"],
         input[type="radio"] {
-          width: auto;
+          width: 16px;
+          height: 16px;
           margin: 0;
           accent-color: #04aa6d;
           cursor: pointer;
+          flex-shrink: 0;
         }
         textarea {
+          display: block;
           width: 100%;
+          min-width: 0;
           padding: 9px 12px;
-          min-height: 64px;
+          min-height: 72px;
           resize: vertical;
         }
         button {
-          font-family: "Roboto", Arial, Helvetica, sans-serif;
+          font-family: inherit;
           font-size: 14px;
-          font-weight: 500;
+          font-weight: 600;
+          min-height: 40px;
           margin: 4px 6px 4px 0;
-          padding: 8px 15px;
+          padding: 9px 14px;
           border: 1px solid #cbd5e1;
-          border-radius: 6px;
+          border-radius: 8px;
           background-color: #ffffff;
           color: #1f2937;
           cursor: pointer;
@@ -751,6 +804,96 @@ export default function Table() {
         }
         #myForm div:first-child {
           display: none;
+        }
+
+        /* Khối danh sách lỗi lưu cache (renderErrorRows) */
+        #error-cache-box {
+          width: 100%;
+          margin-top: 14px;
+          padding: 14px 16px;
+          border: 1px solid #fecaca;
+          border-radius: 12px;
+          background-color: #fef2f2;
+        }
+        #error-cache-box > div:first-child {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          margin-bottom: 10px;
+          color: #991b1b;
+          font-size: 14px;
+        }
+        #error-cache-box > div:first-child button {
+          margin: 0;
+          min-height: 34px;
+          padding: 6px 12px;
+          font-size: 13px;
+          background-color: #ffffff;
+          border-color: #fca5a5;
+          color: #b91c1c;
+        }
+        #error-cache-box > div:first-child button:hover:not(:disabled) {
+          background-color: #fee2e2;
+        }
+        #error-cache-box table {
+          width: 100%;
+          border-collapse: collapse;
+          background-color: #ffffff;
+          border-radius: 8px;
+          overflow: hidden;
+        }
+        #error-cache-box th,
+        #error-cache-box td {
+          border: 1px solid #fecaca;
+          padding: 8px 10px;
+          font-size: 13.5px;
+          text-align: left;
+        }
+        #error-cache-box th {
+          background-color: #fee2e2;
+          color: #991b1b;
+          font-weight: 600;
+        }
+        #error-cache-box tbody tr {
+          cursor: pointer;
+          color: #7f1d1d;
+          transition: background-color 0.15s ease;
+        }
+        #error-cache-box tbody tr:hover {
+          background-color: #fef2f2;
+        }
+
+        /* Tối ưu bố cục nút thao tác và khoảng cách trên màn hình điện thoại */
+        @media (max-width: 600px) {
+          body {
+            padding: 8px;
+          }
+          #table-container {
+            padding: 8px;
+          }
+          #table-container > div:first-child input {
+            max-width: 100%;
+          }
+          form#myForm {
+            padding: 14px 12px;
+          }
+          form#myForm + div {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 8px;
+            padding: 12px;
+          }
+          form#myForm + div p {
+            grid-column: 1 / -1;
+            margin-bottom: 4px;
+          }
+          form#myForm + div button {
+            width: 100%;
+            margin: 0;
+            padding: 10px 8px;
+            font-size: 13.5px;
+          }
         }
       `}</style>
 
