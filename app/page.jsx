@@ -1,119 +1,175 @@
 "use client"
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 
 const GAS_API_URL =
   "https://script.google.com/macros/s/AKfycbyiYjtiysvQGs6D7iCsi8uvZRqut99IdY_WNqQNRa4FPlzAUOnvOgJEMOdSiemkg9Zj/exec";
 
+const ERROR_CACHE_KEY = "errorRowState";
+
+// Chuẩn hóa ngày dd/MM/yyyy -> yyyy-MM-dd cho input[type="date"]
+const formatDateForInput = (rawVal) => {
+  const cleaned = String(rawVal || "").replace(/^['`]+/, "").trim();
+  if (!cleaned) return "";
+  const matchDmy = cleaned.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})(?:[\sT].*)?$/);
+  if (matchDmy) {
+    const [, d, m, y] = matchDmy;
+    return `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
+  }
+  const matchYmd = cleaned.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s].*)?$/);
+  if (matchYmd) {
+    const [, y, m, d] = matchYmd;
+    return `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
+  }
+  return cleaned;
+};
+
+// Chuẩn hóa ngày yyyy-MM-dd -> dd/MM/yyyy để lưu lên Sheet
+const formatDateForSheet = (rawVal) => {
+  const cleaned = String(rawVal ?? "").trim();
+  const matchYmd = cleaned.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (matchYmd) {
+    const [, y, m, d] = matchYmd;
+    return `${d}/${m}/${y}`;
+  }
+  return cleaned;
+};
+
 export default function Table() {
   //--------------State dữ liệu & giao diện---------------//
   const [data, setData] = useState([]);
-  const [header, setHeader] = useState([]);
+  const [headers, setHeaders] = useState([]);
   const [inputType, setInputType] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [formData, setFormData] = useState({});
-  const [errorRow, setErrorRow] = useState([]);
-
   const [filter, setFilter] = useState("");
   const [page, setPage] = useState(1);
+  const [loading, setLoading] = useState(true);
+  const [formData, setFormData] = useState({});
   const [submitting, setSubmitting] = useState(false);
-  const [crudMessage, setCrudMessage] = useState("");
+  const [statusNotice, setStatusNotice] = useState({ text: "", type: "info" });
+  const [simulateError, setSimulateError] = useState(false);
 
-  // Tên cột ID dùng chung cho toàn bộ component (tránh lặp lại ở nhiều hàm)
-  const idColName = header[0] || "ID";
-  const selectedId = String(formData[idColName] || "").trim();
+  // Khôi phục danh sách lỗi từ localStorage ngay khi khởi tạo
+  const [errorRow, setErrorRow] = useState(() => {
+    try {
+      const saved = localStorage.getItem(ERROR_CACHE_KEY);
+      const parsed = saved ? JSON.parse(saved) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
 
-  // Lưu & khôi phục trạng thái errorRow trong localStorage
   useEffect(() => {
-    localStorage.setItem("errorRowState", JSON.stringify(errorRow));
+    try {
+      localStorage.setItem(ERROR_CACHE_KEY, JSON.stringify(errorRow));
+    } catch {
+      // Bỏ qua nếu trình duyệt chặn storage
+    }
   }, [errorRow]);
 
-  useEffect(() => {
-    const savedErrorRow = localStorage.getItem("errorRowState");
-    if (savedErrorRow) {
-      try {
-        setErrorRow(JSON.parse(savedErrorRow));
-      } catch {
-        setErrorRow([]);
-      }
-    }
-
-    const fetchData = async () => {
-      try {
-        const url = `${GAS_API_URL}${GAS_API_URL.includes("?") ? "&" : "?"}t=${Date.now()}`;
-        const response = await fetch(url, { method: "GET", redirect: "follow" });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const json = await response.json();
-        if (json.status === "error") throw new Error(json.message || "Lỗi tải dữ liệu");
-
-        setData(Array.isArray(json.data) ? json.data : []);
-        setHeader(Array.isArray(json.header) ? json.header : []);
-        setInputType(Array.isArray(json.inputType) ? json.inputType : []);
-      } catch (err) {
-        setCrudMessage(`Lỗi tải dữ liệu: ${err.message}`);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchData();
+  const showNotice = useCallback((text, type = "info") => {
+    setStatusNotice({ text, type });
   }, []);
+
+  const buildEmptyForm = useCallback((cols) => {
+    const empty = {};
+    cols.forEach((col) => {
+      empty[col] = "";
+    });
+    return empty;
+  }, []);
+
+  const fetchData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const url = `${GAS_API_URL}${GAS_API_URL.includes("?") ? "&" : "?"}t=${Date.now()}`;
+      const response = await fetch(url, { method: "GET", redirect: "follow" });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const json = await response.json();
+      if (json.status === "error") throw new Error(json.message || "Lỗi tải dữ liệu");
+
+      const fetchedHeaders = Array.isArray(json.header) ? json.header : [];
+      const fetchedInputType = Array.isArray(json.inputType) ? json.inputType : [];
+      const fetchedData = Array.isArray(json.data) ? json.data : [];
+
+      setHeaders(fetchedHeaders);
+      setInputType(fetchedInputType);
+      setData(fetchedData);
+      setFormData((prev) =>
+        Object.keys(prev).length === 0 ? buildEmptyForm(fetchedHeaders) : prev
+      );
+    } catch (err) {
+      showNotice(`Lỗi tải dữ liệu: ${err.message}`, "error");
+    } finally {
+      setLoading(false);
+    }
+  }, [buildEmptyForm, showNotice]);
+
+  useEffect(() => {
+    fetchData();
+  }, [fetchData]);
+
+  // Tập hợp ID lỗi để tra cứu O(1) khi render bảng
+  const errorIdSet = useMemo(() => {
+    const ids = new Set();
+    errorRow.forEach((err) => {
+      const idVal = Array.isArray(err) ? err[0] : (err?.id ?? err?.row?.[0]);
+      if (idVal !== undefined && idVal !== null && idVal !== "") {
+        ids.add(String(idVal));
+      }
+    });
+    return ids;
+  }, [errorRow]);
+
+  // Xác định trạng thái bản ghi đang chọn trực tiếp từ formData.ID (loại bỏ state indexRow dư thừa)
+  const currentId = String(formData.ID ?? "").trim();
+  const isNewFailRecord = currentId.startsWith("NEW_");
+  const hasSelectedRow = useMemo(() => {
+    if (!currentId) return false;
+    return data.some((row) => String(row?.[0] ?? "") === currentId);
+  }, [data, currentId]);
 
   //--------------Lọc dữ liệu & Phân trang---------------//
   const filteredData = useMemo(() => {
-    const keyword = filter.toLowerCase();
-    return data.filter((row) =>
-      row.some((cell) => String(cell).toLowerCase().includes(keyword))
+    const keyword = filter.trim().toLowerCase();
+    if (!keyword) return data;
+    return data.filter(
+      (row) =>
+        Array.isArray(row) &&
+        row.some((cell) => String(cell ?? "").toLowerCase().includes(keyword))
     );
   }, [data, filter]);
 
-  const rowsPerPage = 6;
-  const totalPages = Math.ceil(filteredData.length / rowsPerPage) || 1;
+  const rowPerPage = 6;
+  const totalPages = Math.max(1, Math.ceil(filteredData.length / rowPerPage));
 
-  // Hiển thị mặc định là trang cuối cùng khi tổng số trang thay đổi
   useEffect(() => {
     setPage(totalPages);
   }, [totalPages]);
 
   const pagination = useMemo(() => {
-    const endIndex = filteredData.length - (totalPages - page) * rowsPerPage;
-    const startIndex = endIndex - rowsPerPage;
-    return startIndex <= 0
-      ? filteredData.slice(0, rowsPerPage)
-      : filteredData.slice(startIndex, endIndex);
-  }, [filteredData, page, totalPages]);
+    const end = filteredData.length - (totalPages - page) * rowPerPage;
+    const start = end - rowPerPage;
+    return start <= 0
+      ? filteredData.slice(0, rowPerPage)
+      : filteredData.slice(start, end);
+  }, [filteredData, totalPages, page]);
 
   //--------------Hàm findRow() đổ dữ liệu từ bảng xuống Form------------------//
-  const formatDateForInput = (rawVal) => {
-    const cleaned = String(rawVal || "").replace(/^['`]+/, "").trim();
-    if (!cleaned) return "";
-    const matchDmy = cleaned.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})(?:[\sT].*)?$/);
-    if (matchDmy) {
-      const [, d, m, y] = matchDmy;
-      return `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
-    }
-    const matchYmd = cleaned.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s].*)?$/);
-    if (matchYmd) {
-      const [, y, m, d] = matchYmd;
-      return `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
-    }
-    return cleaned;
-  };
+  const findRow = useCallback(
+    (rowData) => {
+      if (!Array.isArray(rowData) || headers.length === 0) return;
 
-  const findRow = (rowData) => {
-    if (!Array.isArray(rowData) || header.length === 0) return;
-
-    const nextFormData = {};
-    header.forEach((colName, idx) => {
-      const rawType = inputType[idx] ? String(inputType[idx]).trim().toLowerCase() : "";
-      const rawCell = rowData[idx] !== undefined ? String(rowData[idx]) : "";
-      const cleanedCell = rawCell.replace(/^['`]+/, "").trim();
-
-      nextFormData[colName] =
-        rawType === "date" ? formatDateForInput(cleanedCell) : cleanedCell;
-    });
-
-    setFormData(nextFormData);
-  };
+      const nextForm = {};
+      headers.forEach((colName, idx) => {
+        const colType = String(inputType[idx] || "").trim().toLowerCase();
+        nextForm[colName] =
+          colType === "date" ? formatDateForInput(rowData[idx]) : (rowData[idx] ?? "");
+      });
+      setFormData(nextForm);
+      setStatusNotice({ text: "", type: "info" });
+    },
+    [headers, inputType]
+  );
 
   //--------------Hàm xây bảng động (renderDynamicTable)------------------//
   const renderDynamicTable = () => {
@@ -124,64 +180,81 @@ export default function Table() {
     return (
       <>
         <div id="table-container">
-          <div>
+          <div className="table-toolbar">
             <input
               type="text"
-              placeholder="Filter Table"
+              placeholder="Tìm kiếm nhanh trong bảng..."
               value={filter}
               onChange={(e) => {
                 setFilter(e.target.value);
                 setPage(1);
               }}
             />
+            <span className="table-count">
+              Hiển thị {pagination.length} / {filteredData.length} bản ghi
+            </span>
           </div>
           <table id="myTable">
             <thead>
               <tr>
-                {header.map((colTitle, index) => (
+                {headers.map((colTitle, index) => (
                   <th key={index}>{colTitle}</th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {pagination.map((rowData) => (
-                <tr
-                  key={rowData[0]}
-                  id={rowData[0]}
-                  onClick={() => findRow(rowData)}
-                  className={
-                    errorRow.some(
-                      (err) => err && err.length > 0 && err[0] === rowData[0]
-                    )
-                      ? "error-row"
-                      : ""
-                  }
-                >
-                  {rowData.map((cellData, cellIndex) => (
-                    <td key={cellIndex}>
-                      <div className="cell">{cellData}</div>
-                    </td>
-                  ))}
+              {pagination.length === 0 ? (
+                <tr>
+                  <td colSpan={Math.max(headers.length, 1)} style={{ textAlign: "center", color: "#6b7280" }}>
+                    Không có dữ liệu phù hợp.
+                  </td>
                 </tr>
-              ))}
+              ) : (
+                pagination.map((rowData, rowIdx) => {
+                  const rowId = String(rowData?.[0] ?? "");
+                  const isError = errorIdSet.has(rowId);
+                  const isSelected = currentId !== "" && rowId === currentId;
+                  const rowClasses = [
+                    isError ? "error-row" : "",
+                    isSelected ? "selected-row" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ");
+
+                  return (
+                    <tr
+                      key={`${rowId}-${rowIdx}`}
+                      id={rowId}
+                      onClick={() => findRow(rowData)}
+                      className={rowClasses || undefined}
+                    >
+                      {rowData.map((cellData, cellIndex) => (
+                        <td key={cellIndex}>
+                          <div className="cell">{cellData}</div>
+                        </td>
+                      ))}
+                    </tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
         </div>
 
-        <div>
-          <button onClick={() => setPage(1)} disabled={page === 1}>
+        <div className="pagination-bar">
+          <button type="button" onClick={() => setPage(1)} disabled={page === 1}>
             First
           </button>
-          <button onClick={() => setPage(page - 1)} disabled={page === 1}>
+          <button type="button" onClick={() => setPage(page - 1)} disabled={page === 1}>
             Prev
           </button>
           <span>
             {page} / {totalPages}
           </span>
-          <button onClick={() => setPage(page + 1)} disabled={page === totalPages}>
+          <button type="button" onClick={() => setPage(page + 1)} disabled={page === totalPages}>
             Next
           </button>
-          <button onClick={() => setPage(totalPages)} disabled={page === totalPages}>
+          <button type="button" onClick={() => setPage(totalPages)} disabled={page === totalPages}>
             Last
           </button>
         </div>
@@ -189,65 +262,68 @@ export default function Table() {
     );
   };
 
-  //--------------Hàm xây form động từ header và inputType------------------//
-  const parseOptions = (rawType, prefix) =>
-    rawType
-      .slice(prefix.length)
-      .split(",")
-      .map((opt) => opt.trim().replace(/^["']+|["']+$/g, ""))
-      .filter(Boolean);
-
-  const handleFieldChange = (colName, value) => {
-    setFormData((prev) => ({
-      ...prev,
-      [colName]: value,
-    }));
-  };
-
-  const handleMultiOptionToggle = (colName, opt) => {
-    const current = String(formData[colName] || "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const updated = current.includes(opt)
-      ? current.filter((item) => item !== opt)
-      : [...current, opt];
-    handleFieldChange(colName, updated.join(", "));
-  };
-
+  //--------------Hàm xây form động từ headers và inputType------------------//
   const renderDynamicForm = () => {
-    if (loading || header.length === 0) return null;
+    if (loading || headers.length === 0) return null;
+
+    const handleInputChange = (colName, value) => {
+      setFormData((prev) => ({
+        ...prev,
+        [colName]: value,
+      }));
+    };
+
+    const handleCheckboxOptionChange = (colName, optionVal, checked) => {
+      const currentRaw = String(formData[colName] || "");
+      const currentItems = currentRaw
+        ? currentRaw.split(",").map((item) => item.trim()).filter(Boolean)
+        : [];
+
+      const updatedItems = checked
+        ? Array.from(new Set([...currentItems, optionVal]))
+        : currentItems.filter((item) => item !== optionVal);
+
+      handleInputChange(colName, updatedItems.join(", "));
+    };
+
+    const validInputTypes = [
+      "text",
+      "date",
+      "number",
+      "tel",
+      "email",
+      "time",
+      "url",
+      "datetime-local",
+    ];
 
     return (
-      <form id="myForm">
-        {header.map((colName, index) => {
-          const rawType = inputType[index] ? String(inputType[index]).trim() : "";
-          const lower = rawType.toLowerCase();
-          const val = formData[colName] || "";
+      <form id="myForm" onSubmit={(e) => e.preventDefault()}>
+        {headers.map((colName, idx) => {
+          const rawConfig = inputType[idx] ? String(inputType[idx]).trim() : "textarea";
+          const lowerConfig = rawConfig.toLowerCase();
+          const currentValue = formData[colName] ?? "";
+          const fieldId = `field-${idx}-${colName}`;
 
-          // Cột ID (#) giữ div đầu tiên để khớp quy tắc CSS #myForm div:first-child { display: none; }
-          if (rawType === "#" || index === 0) {
-            return (
-              <div key={index}>
-                <label>{colName}</label>
-                <input type="text" name={colName} value={val} readOnly />
-              </div>
-            );
-          }
+          if (lowerConfig.startsWith("select:")) {
+            const options = rawConfig
+              .slice(rawConfig.indexOf(":") + 1)
+              .split(",")
+              .map((opt) => opt.trim())
+              .filter(Boolean);
 
-          if (lower.startsWith("select:")) {
-            const options = parseOptions(rawType, "select:");
             return (
-              <div key={index}>
-                <label>{colName}</label>
+              <div key={idx}>
+                <label htmlFor={fieldId}>{colName}</label>
                 <select
+                  id={fieldId}
                   name={colName}
-                  value={val}
-                  onChange={(e) => handleFieldChange(colName, e.target.value)}
+                  value={currentValue}
+                  onChange={(e) => handleInputChange(colName, e.target.value)}
                 >
                   <option value="">-- Chọn {colName} --</option>
-                  {options.map((opt, i) => (
-                    <option key={i} value={opt}>
+                  {options.map((opt, optIdx) => (
+                    <option key={optIdx} value={opt}>
                       {opt}
                     </option>
                   ))}
@@ -256,53 +332,27 @@ export default function Table() {
             );
           }
 
-          if (lower.startsWith("radio:")) {
-            const options = parseOptions(rawType, "radio:");
-            return (
-              <div key={index}>
-                <label>{colName}</label>
-                {options.map((opt, i) => (
-                  <label key={i}>
-                    <input
-                      type="radio"
-                      name={colName}
-                      value={opt}
-                      checked={String(val) === opt}
-                      onChange={(e) => handleFieldChange(colName, e.target.value)}
-                    />{" "}
-                    {opt}
-                  </label>
-                ))}
-              </div>
-            );
-          }
-
-          if (lower.startsWith("option:")) {
-            const options = parseOptions(rawType, "option:");
-            const selectedItems = String(val)
+          if (lowerConfig.startsWith("radio:")) {
+            const options = rawConfig
+              .slice(rawConfig.indexOf(":") + 1)
               .split(",")
-              .map((s) => s.trim())
+              .map((opt) => opt.trim())
               .filter(Boolean);
 
             return (
-              <div key={index}>
+              <div key={idx}>
                 <label>{colName}</label>
-                <input
-                  type="text"
-                  name={colName}
-                  value={val}
-                  onChange={(e) => handleFieldChange(colName, e.target.value)}
-                  placeholder={`Chọn hoặc nhập ${colName}...`}
-                />
                 <div>
-                  {options.map((opt, i) => (
-                    <label key={i}>
+                  {options.map((opt, optIdx) => (
+                    <label key={optIdx}>
                       <input
-                        type="checkbox"
-                        checked={selectedItems.includes(opt)}
-                        onChange={() => handleMultiOptionToggle(colName, opt)}
-                      />{" "}
-                      {opt}
+                        type="radio"
+                        name={colName}
+                        value={opt}
+                        checked={String(currentValue) === opt}
+                        onChange={(e) => handleInputChange(colName, e.target.value)}
+                      />
+                      <span>{opt}</span>
                     </label>
                   ))}
                 </div>
@@ -310,32 +360,74 @@ export default function Table() {
             );
           }
 
-          if (
-            ["text", "date", "number", "tel", "email", "time", "url", "datetime-local"].includes(
-              lower
-            )
-          ) {
+          if (lowerConfig.startsWith("option:")) {
+            const options = rawConfig
+              .slice(rawConfig.indexOf(":") + 1)
+              .split(",")
+              .map((opt) => opt.trim())
+              .filter(Boolean);
+
+            const selectedList = String(currentValue)
+              .split(",")
+              .map((item) => item.trim())
+              .filter(Boolean);
+
             return (
-              <div key={index}>
-                <label>{colName}</label>
+              <div key={idx}>
+                <label htmlFor={fieldId}>{colName}</label>
                 <input
-                  type={lower}
+                  id={fieldId}
+                  type="text"
                   name={colName}
-                  value={val}
-                  onChange={(e) => handleFieldChange(colName, e.target.value)}
+                  placeholder={`Chọn hoặc nhập ${colName}...`}
+                  value={currentValue}
+                  onChange={(e) => handleInputChange(colName, e.target.value)}
+                />
+                <div>
+                  {options.map((opt, optIdx) => (
+                    <label key={optIdx}>
+                      <input
+                        type="checkbox"
+                        checked={selectedList.includes(opt)}
+                        onChange={(e) =>
+                          handleCheckboxOptionChange(colName, opt, e.target.checked)
+                        }
+                      />
+                      <span>{opt}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            );
+          }
+
+          if (lowerConfig === "textarea") {
+            return (
+              <div key={idx}>
+                <label htmlFor={fieldId}>{colName}</label>
+                <textarea
+                  id={fieldId}
+                  name={colName}
+                  rows="2"
+                  value={currentValue}
+                  onChange={(e) => handleInputChange(colName, e.target.value)}
                 />
               </div>
             );
           }
 
+          const normalType = validInputTypes.includes(lowerConfig) ? lowerConfig : "text";
+
           return (
-            <div key={index}>
-              <label>{colName}</label>
-              <textarea
+            <div key={idx}>
+              <label htmlFor={fieldId}>{colName}</label>
+              <input
+                id={fieldId}
+                type={normalType}
                 name={colName}
-                rows="2"
-                value={val}
-                onChange={(e) => handleFieldChange(colName, e.target.value)}
+                value={currentValue}
+                readOnly={idx === 0}
+                onChange={(e) => handleInputChange(colName, e.target.value)}
               />
             </div>
           );
@@ -344,189 +436,274 @@ export default function Table() {
     );
   };
 
-  //--------------Các chức năng CRUD của form------------------//
-  const formatDateForSheet = (rawVal) => {
-    const cleaned = String(rawVal || "").trim();
-    const matchYmd = cleaned.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
-    if (matchYmd) {
-      const [, y, m, d] = matchYmd;
-      return `${d.padStart(2, "0")}/${m.padStart(2, "0")}/${y}`;
-    }
-    return cleaned;
-  };
-
-  const buildCleanRecord = () => {
-    const record = {};
-    header.forEach((colName, idx) => {
-      if (idx === 0 || colName === idColName) return;
-      const rawType = inputType[idx] ? String(inputType[idx]).trim().toLowerCase() : "";
-      const val = formData[colName] ?? "";
-      record[colName] = rawType === "date" ? formatDateForSheet(val) : String(val).trim();
-    });
-    return record;
-  };
-
-  const mapRecordToRowArray = (idVal, record) =>
-    header.map((colName, idx) => {
-      if (idx === 0 || colName === idColName) return String(idVal);
-      return record[colName] !== undefined ? String(record[colName]) : "";
+  //--------------Khối xử lý & hiển thị các nút chức năng CRUD------------------//
+  const sendData = async (action, targetFormData) => {
+    const cleanedForm = {};
+    const cleanedRow = [];
+    headers.forEach((header, index) => {
+      const type = String(inputType[index] || "").trim().toLowerCase();
+      cleanedForm[header] =
+        type === "date"
+          ? formatDateForSheet(targetFormData[header])
+          : (targetFormData[header] ?? "");
+      cleanedRow[index] = cleanedForm[header];
     });
 
-  const sendCrudRequest = async (payload) => {
-    const response = await fetch(GAS_API_URL, {
-      method: "POST",
-      redirect: "follow",
-      headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify(payload),
-    });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const json = await response.json();
-    if (json.status === "error") throw new Error(json.message || "Thao tác thất bại");
-    return json;
-  };
+    const recordId = String(cleanedRow[0] ?? "");
 
-  const handleResetForm = () => {
-    setFormData({});
-    setCrudMessage("Đã làm trống Form.");
-  };
-
-  // 1. CREATE: Thêm mới hoặc tạo 1 bản sao mới (gắn Timestamp mà không sửa header)
-  const handleCreate = async (isCopy = false) => {
-    if (submitting) return;
     setSubmitting(true);
-    setCrudMessage(isCopy ? "Đang tạo bản sao mới..." : "Đang thêm bản ghi mới...");
-
     try {
-      const record = buildCleanRecord();
-      record["Timestamp"] = new Date().toLocaleString("vi-VN");
+      if (simulateError) {
+        throw new Error("Giả lập lỗi kết nối API GAS");
+      }
 
-      const res = await sendCrudRequest({
-        action: "create",
-        data: record,
+      const response = await fetch(GAS_API_URL, {
+        method: "POST",
+        redirect: "follow",
+        headers: {
+          "Content-Type": "text/plain;charset=utf-8",
+        },
+        body: JSON.stringify({
+          action,
+          id: recordId,
+          data: cleanedForm,
+        }),
       });
 
-      const createdId = String(res.id || Date.now());
-      const newRow = mapRecordToRowArray(createdId, record);
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
 
-      setData((prev) => [...prev, newRow]);
-      setFormData((prev) => ({
-        ...prev,
-        [idColName]: createdId,
-      }));
-      setErrorRow((prev) => prev.filter((r) => r[0] !== createdId));
-      setCrudMessage(
-        isCopy
-          ? `Đã tạo bản sao thành công (ID = ${createdId}).`
-          : `Đã thêm mới thành công (ID = ${createdId}).`
+      const rawText = await response.text();
+      let res = {};
+      if (rawText) {
+        try {
+          res = JSON.parse(rawText);
+        } catch {
+          res = { status: "success", message: rawText };
+        }
+      }
+
+      if (res && res.status === "error") {
+        throw new Error(res.message || "Lỗi xử lý từ GAS");
+      }
+
+      const realId = String(res.id ?? recordId);
+      const syncedRow = headers.map((h, idx) =>
+        idx === 0 ? realId : (cleanedForm[h] ?? "")
+      );
+
+      if (action === "create") {
+        // Cập nhật lại dòng tạm NEW_ trên bảng thành ID thật từ GAS (hoặc thêm mới nếu chưa có)
+        setData((prev) => {
+          const existsTemp = prev.some((row) => String(row[0]) === recordId);
+          return existsTemp
+            ? prev.map((row) => (String(row[0]) === recordId ? syncedRow : row))
+            : [...prev, syncedRow];
+        });
+        //setFormData((prev) => ({ ...prev, [headers[0]]: realId }));
+        setFormData(buildEmptyForm(headers));
+        showNotice(`Đã tạo mới bản ghi thành công (ID: ${realId}).`, "success");
+      } else if (action === "update") {
+        setData((prev) =>
+          prev.map((row) => (String(row[0]) === recordId ? syncedRow : row))
+        );
+        setFormData(buildEmptyForm(headers));
+        showNotice(`Đã cập nhật bản ghi (ID: ${recordId}).`, "success");
+      } else if (action === "delete") {
+        setData((prev) => prev.filter((row) => String(row[0]) !== recordId));
+        setFormData(buildEmptyForm(headers));
+        showNotice(`Đã xóa bản ghi (ID: ${recordId}).`, "success");
+      }
+
+      // Gỡ khỏi danh sách lỗi nếu đồng bộ thành công
+      setErrorRow((prev) =>
+        prev.filter((err) => {
+          const errId = Array.isArray(err) ? err[0] : (err?.id ?? err?.row?.[0]);
+          return String(errId) !== recordId;
+        })
       );
     } catch (err) {
-      setCrudMessage(`Lỗi khi thêm mới: ${err.message}`);
+      // Cập nhật hoặc thêm mới vào errorRow (không tạo trùng ID)
+      setErrorRow((prev) => {
+        const nextItem = {
+          id: recordId,
+          action,
+          createdAt: new Date().toLocaleString("vi-VN"),
+          row: cleanedRow,
+        };
+        const existsIdx = prev.findIndex((item) => {
+          const itemId = Array.isArray(item) ? item[0] : (item?.id ?? item?.row?.[0]);
+          return String(itemId) === recordId;
+        });
+        if (existsIdx >= 0) {
+          const cloned = [...prev];
+          cloned[existsIdx] = nextItem;
+          return cloned;
+        }
+        return [...prev, nextItem];
+      });
+      showNotice(`Lỗi thao tác (${action}): ${err.message}`, "error");
     } finally {
       setSubmitting(false);
     }
   };
 
-  // 2. UPDATE: Lưu cập nhật theo ID đang chọn (truyền ID trong data["ID"])
-  const handleUpdate = async () => {
-    if (!selectedId) {
-      await handleCreate(false);
+  const addRow = () => {
+    const idCol = headers[0] || "ID";
+    const existingId = String(formData[idCol] ?? "").trim();
+    // Nếu đang gửi lại bản ghi NEW_ bị lỗi thì giữ nguyên ID tạm; ngược lại luôn tạo mã NEW_ mới
+    const targetId = existingId.startsWith("NEW_") ? existingId : `NEW_${Date.now()}`;
+
+    const updatedFormData = {
+      ...formData,
+      [idCol]: targetId,
+    };
+
+    const optimisticRow = headers.map((h, idx) => {
+      if (idx === 0) return targetId;
+      const type = String(inputType[idx] || "").trim().toLowerCase();
+      return type === "date"
+        ? formatDateForSheet(updatedFormData[h])
+        : (updatedFormData[h] ?? "");
+    });
+
+    setFormData(updatedFormData);
+    setData((prev) => {
+      const existsIdx = prev.findIndex((r) => String(r[0]) === targetId);
+      if (existsIdx >= 0) {
+        const cloned = [...prev];
+        cloned[existsIdx] = optimisticRow;
+        return cloned;
+      }
+      return [...prev, optimisticRow];
+    });
+
+    sendData("create", updatedFormData);
+  };
+
+  const updateRow = () => {
+    if (isNewFailRecord) {
+      showNotice("Bản ghi tạm (NEW_) chưa lưu lên Sheet, chỉ có thể Tạo Mới hoặc Xóa.", "error");
+      return;
+    }
+    if (!currentId || !hasSelectedRow) {
+      showNotice("Lỗi cập nhật: Không tìm thấy ID trùng khớp trong dữ liệu!", "error");
+      return;
+    }
+    sendData("update", formData);
+  };
+
+  const deleteRow = () => {
+    if (!currentId || !hasSelectedRow) {
+      showNotice("Lỗi xóa: Không tìm thấy ID trùng khớp trong dữ liệu!", "error");
       return;
     }
 
-    if (submitting) return;
-    setSubmitting(true);
-    setCrudMessage(`Đang cập nhật bản ghi ID = ${selectedId}...`);
-
-    const record = buildCleanRecord();
-    const updatedRow = mapRecordToRowArray(selectedId, record);
-
-    setErrorRow((prev) =>
-      prev.some((r) => r[0] === selectedId) ? prev : [...prev, updatedRow]
-    );
-
-    try {
-      await sendCrudRequest({
-        action: "update",
-        data: { ID: selectedId, ...record },
-      });
-
-      setData((prev) =>
-        prev.map((row) => (String(row[0]).trim() === selectedId ? updatedRow : row))
+    // Nếu ID bắt đầu bằng NEW_, xóa trực tiếp trên bảng & errorRow mà không gửi lên GAS
+    if (isNewFailRecord) {
+      setData((prev) => prev.filter((row) => String(row[0]) !== currentId));
+      setErrorRow((prev) =>
+        prev.filter((err) => {
+          const errId = Array.isArray(err) ? err[0] : (err?.id ?? err?.row?.[0]);
+          return String(errId) !== currentId;
+        })
       );
-      setErrorRow((prev) => prev.filter((r) => String(r[0]).trim() !== selectedId));
-      setCrudMessage(`Đã cập nhật thành công bản ghi ID = ${selectedId}.`);
-    } catch (err) {
-      setCrudMessage(`Lỗi cập nhật ID = ${selectedId}: ${err.message}`);
-    } finally {
-      setSubmitting(false);
+      setFormData(buildEmptyForm(headers));
+      showNotice(`Đã xóa bản ghi tạm (${currentId}) khỏi giao diện.`, "success");
+      return;
     }
+
+    sendData("delete", formData);
   };
 
-  // 3. DELETE: Xóa bản ghi đang chọn (truyền ID trong data["ID"])
-  const handleDelete = async () => {
-    if (!selectedId || submitting) return;
-
-    setSubmitting(true);
-    setCrudMessage(`Đang xóa bản ghi ID = ${selectedId}...`);
-
-    const targetRow = data.find((r) => String(r[0]).trim() === selectedId) || [selectedId];
-    setErrorRow((prev) =>
-      prev.some((r) => String(r[0]).trim() === selectedId) ? prev : [...prev, targetRow]
-    );
-
-    try {
-      await sendCrudRequest({
-        action: "delete",
-        data: { ID: selectedId },
-      });
-
-      setData((prev) => prev.filter((row) => String(row[0]).trim() !== selectedId));
-      setErrorRow((prev) => prev.filter((r) => String(r[0]).trim() !== selectedId));
-      setFormData({});
-      setCrudMessage(`Đã xóa bản ghi ID = ${selectedId}.`);
-    } catch (err) {
-      setCrudMessage(`Lỗi khi xóa ID = ${selectedId}: ${err.message}`);
-    } finally {
-      setSubmitting(false);
-    }
+  const clearForm = () => {
+    setFormData(buildEmptyForm(headers));
+    showNotice("Đã làm mới form.", "info");
   };
 
-  const renderCrudButtons = () => {
-    if (loading || header.length === 0) return null;
+  const clearErrorCache = () => {
+    setErrorRow([]);
+    localStorage.removeItem(ERROR_CACHE_KEY);
+    showNotice("Đã xóa toàn bộ cache lỗi.", "info");
+  };
+
+  const renderButtons = () => {
+    const createButtonLabel = submitting
+      ? "Đang xử lý..."
+      : isNewFailRecord
+      ? "Gửi lại Tạo Mới"
+      : !hasSelectedRow
+      ? "Tạo Mới"
+      : "Tạo Bản Sao";
 
     return (
-      <div>
-        {crudMessage && (
-          <p>
-            <strong>Trạng thái:</strong> {crudMessage}
-          </p>
+      <div className="crud-panel">
+        {statusNotice.text && (
+          <p className={`status-msg status-${statusNotice.type}`}>{statusNotice.text}</p>
         )}
+        <div className="crud-buttons">
+          <button type="button" onClick={addRow} disabled={submitting}>
+            {createButtonLabel}
+          </button>
+          <button
+            type="button"
+            onClick={updateRow}
+            disabled={submitting || !hasSelectedRow || isNewFailRecord}
+            title={isNewFailRecord ? "Bản ghi NEW_ chỉ được Tạo Mới, không thể Cập Nhật" : ""}
+          >
+            Cập Nhật
+          </button>
+          <button
+            type="button"
+            onClick={deleteRow}
+            disabled={submitting || !hasSelectedRow}
+          >
+            Xóa
+          </button>
+          <button type="button" onClick={clearForm} disabled={submitting}>
+            Clear Form
+          </button>
+          {errorRow.length > 0 && (
+            <button type="button" onClick={clearErrorCache} disabled={submitting}>
+              Clear Cache Lỗi ({errorRow.length})
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
 
-        {selectedId ? (
-          <>
-            <button type="button" onClick={handleUpdate} disabled={submitting}>
-              Lưu sửa (ID: {selectedId})
-            </button>
-            <button type="button" onClick={() => handleCreate(true)} disabled={submitting}>
-              Tạo 1 bản sao mới
-            </button>
-            <button type="button" onClick={handleDelete} disabled={submitting}>
-              Xóa bản ghi
-            </button>
-            <button type="button" onClick={handleResetForm} disabled={submitting}>
-              Hủy chọn (Làm trống Form)
-            </button>
-          </>
-        ) : (
-          <>
-            <button type="button" onClick={() => handleCreate(false)} disabled={submitting}>
-              Thêm mới
-            </button>
-            <button type="button" onClick={handleResetForm} disabled={submitting}>
-              Làm trống Form
-            </button>
-          </>
-        )}
+  const renderErrorList = () => {
+    if (!errorRow || errorRow.length === 0) return null;
+
+    return (
+      <div id="error-cache-box">
+        <div>
+          <strong>Danh sách lỗi chưa đồng bộ ({errorRow.length})</strong>
+          <button type="button" onClick={clearErrorCache} disabled={submitting}>
+            Xóa tất cả
+          </button>
+        </div>
+        <ul>
+          {errorRow.map((errItem, idx) => {
+            const rowData = Array.isArray(errItem) ? errItem : errItem?.row || [];
+            const errId = Array.isArray(errItem) ? errItem[0] : (errItem?.id ?? rowData[0]);
+            const errAction = Array.isArray(errItem) ? "unknown" : (errItem?.action || "unknown");
+            const errTime = Array.isArray(errItem) ? "" : (errItem?.createdAt || "");
+
+            return (
+              <li
+                key={`${errId}-${idx}`}
+                onClick={() => findRow(rowData)}
+                title="Bấm để đưa dữ liệu dòng lỗi này lên Form"
+              >
+                <strong>ID:</strong> {errId} | <strong>Action:</strong> {errAction} |{" "}
+                <strong>Thời gian tạo:</strong> {errTime}
+              </li>
+            );
+          })}
+        </ul>
       </div>
     );
   };
@@ -549,6 +726,21 @@ export default function Table() {
           margin: 0;
           padding: 12px;
         }
+        .top-bar {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 10px;
+          margin-bottom: 12px;
+        }
+        .simulate-toggle {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          cursor: pointer;
+          font-size: 14px;
+          user-select: none;
+        }
         #table-container {
           width: 100%;
           overflow-x: auto;
@@ -557,14 +749,24 @@ export default function Table() {
           border-radius: 10px;
           padding: 12px;
         }
-        #table-container > div:first-child {
+        .table-toolbar {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
           margin-bottom: 12px;
         }
-        #table-container > div:first-child input {
+        .table-toolbar input {
           max-width: 360px;
           margin-bottom: 0;
         }
-        #table-container + div {
+        .table-count {
+          font-size: 13px;
+          color: #6b7280;
+          font-weight: 500;
+        }
+        .pagination-bar {
           display: flex;
           justify-content: center;
           align-items: center;
@@ -572,7 +774,7 @@ export default function Table() {
           gap: 6px;
           margin-top: 12px;
         }
-        #table-container + div span {
+        .pagination-bar span {
           margin: 0 6px;
           font-weight: 600;
           font-size: 14px;
@@ -598,6 +800,10 @@ export default function Table() {
         }
         #myTable tr:hover {
           background-color: #ecfdf5;
+        }
+        #myTable tr.selected-row {
+          background-color: #d1fae5 !important;
+          font-weight: 500;
         }
         #myTable th {
           padding-top: 11px;
@@ -668,7 +874,7 @@ export default function Table() {
         form#myForm div > div {
           margin-top: 4px;
         }
-        form#myForm + div {
+        .crud-panel {
           width: 100%;
           max-width: 100%;
           margin-top: 14px;
@@ -678,15 +884,29 @@ export default function Table() {
           background-color: #ffffff;
           box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
         }
-        form#myForm + div p {
+        .status-msg {
           margin: 0 0 12px 0;
           font-size: 14px;
           line-height: 1.45;
-          color: #065f46;
-          background-color: #ecfdf5;
           padding: 8px 12px;
           border-radius: 8px;
-          border: 1px solid #a7f3d0;
+          border: 1px solid transparent;
+        }
+        .status-success,
+        .status-info {
+          color: #065f46;
+          background-color: #ecfdf5;
+          border-color: #a7f3d0;
+        }
+        .status-error {
+          color: #991b1b;
+          background-color: #fef2f2;
+          border-color: #fecaca;
+        }
+        .crud-buttons {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 6px;
         }
         input,
         select,
@@ -724,7 +944,6 @@ export default function Table() {
           padding: 8px 12px;
           margin-bottom: 6px;
         }
-        /* Khắc phục lỗi iOS Safari làm tràn khung và căn giữa chữ ở input date / time / select */
         input[type="date"],
         input[type="datetime-local"],
         input[type="time"] {
@@ -764,7 +983,7 @@ export default function Table() {
           font-size: 14px;
           font-weight: 600;
           min-height: 40px;
-          margin: 4px 6px 4px 0;
+          margin: 0;
           padding: 9px 14px;
           border: 1px solid #cbd5e1;
           border-radius: 8px;
@@ -784,21 +1003,21 @@ export default function Table() {
           opacity: 0.5;
           cursor: not-allowed;
         }
-        form#myForm + div button:first-of-type {
+        .crud-buttons button:first-of-type {
           background-color: #04aa6d;
           border-color: #04aa6d;
           color: #ffffff;
         }
-        form#myForm + div button:first-of-type:hover:not(:disabled) {
+        .crud-buttons button:first-of-type:hover:not(:disabled) {
           background-color: #038d5a;
           border-color: #038d5a;
         }
-        form#myForm + div button:nth-of-type(3) {
+        .crud-buttons button:nth-of-type(3) {
           background-color: #dc2626;
           border-color: #dc2626;
           color: #ffffff;
         }
-        form#myForm + div button:nth-of-type(3):hover:not(:disabled) {
+        .crud-buttons button:nth-of-type(3):hover:not(:disabled) {
           background-color: #b91c1c;
           border-color: #b91c1c;
         }
@@ -806,7 +1025,7 @@ export default function Table() {
           display: none;
         }
 
-        /* Khối danh sách lỗi lưu cache (renderErrorRows) */
+        /* Khối danh sách lỗi lưu cache */
         #error-cache-box {
           width: 100%;
           margin-top: 14px;
@@ -825,7 +1044,6 @@ export default function Table() {
           font-size: 14px;
         }
         #error-cache-box > div:first-child button {
-          margin: 0;
           min-height: 34px;
           padding: 6px 12px;
           font-size: 13px;
@@ -836,35 +1054,29 @@ export default function Table() {
         #error-cache-box > div:first-child button:hover:not(:disabled) {
           background-color: #fee2e2;
         }
-        #error-cache-box table {
-          width: 100%;
-          border-collapse: collapse;
-          background-color: #ffffff;
-          border-radius: 8px;
-          overflow: hidden;
+        #error-cache-box ul {
+          list-style: none;
+          margin: 0;
+          padding: 0;
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
         }
-        #error-cache-box th,
-        #error-cache-box td {
-          border: 1px solid #fecaca;
-          padding: 8px 10px;
-          font-size: 13.5px;
-          text-align: left;
-        }
-        #error-cache-box th {
-          background-color: #fee2e2;
-          color: #991b1b;
-          font-weight: 600;
-        }
-        #error-cache-box tbody tr {
+        #error-cache-box li {
           cursor: pointer;
+          padding: 8px 12px;
+          background-color: #ffffff;
+          border: 1px solid #fecaca;
+          border-radius: 8px;
           color: #7f1d1d;
-          transition: background-color 0.15s ease;
+          font-size: 13.5px;
+          transition: background-color 0.15s ease, border-color 0.15s ease;
         }
-        #error-cache-box tbody tr:hover {
-          background-color: #fef2f2;
+        #error-cache-box li:hover {
+          background-color: #fee2e2;
+          border-color: #f87171;
         }
 
-        /* Tối ưu bố cục nút thao tác và khoảng cách trên màn hình điện thoại */
         @media (max-width: 600px) {
           body {
             padding: 8px;
@@ -872,34 +1084,46 @@ export default function Table() {
           #table-container {
             padding: 8px;
           }
-          #table-container > div:first-child input {
+          .table-toolbar input {
             max-width: 100%;
           }
           form#myForm {
             padding: 14px 12px;
           }
-          form#myForm + div {
+          .crud-panel {
+            padding: 12px;
+          }
+          .crud-buttons {
             display: grid;
             grid-template-columns: 1fr 1fr;
             gap: 8px;
-            padding: 12px;
           }
-          form#myForm + div p {
-            grid-column: 1 / -1;
-            margin-bottom: 4px;
-          }
-          form#myForm + div button {
+          .crud-buttons button {
             width: 100%;
-            margin: 0;
             padding: 10px 8px;
             font-size: 13.5px;
           }
         }
       `}</style>
 
+      <div className="top-bar">
+        <button type="button" onClick={fetchData} disabled={loading || submitting}>
+          {loading ? "Đang tải..." : "Reload GAS Data"}
+        </button>
+        <label className="simulate-toggle">
+          <input
+            type="checkbox"
+            checked={simulateError}
+            onChange={(e) => setSimulateError(e.target.checked)}
+          />
+          <span>Giả lập lỗi gửi API (Test Error)</span>
+        </label>
+      </div>
+
       {renderDynamicTable()}
       {renderDynamicForm()}
-      {renderCrudButtons()}
+      {renderButtons()}
+      {renderErrorList()}
     </>
   );
 }
