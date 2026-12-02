@@ -782,7 +782,9 @@ export default function Table() {
         #myTable {
           font-family: inherit;
           border-collapse: collapse;
-          width: 100%;
+          width: max-content;
+          min-width: 100%;
+          table-layout: auto;
           height: auto;
         }
         #myTable td,
@@ -812,6 +814,11 @@ export default function Table() {
           background-color: #04aa6d;
           color: white;
           white-space: nowrap;
+          width: 1%;
+        }
+        #myTable td {
+          max-width: 0;
+          vertical-align: top;
         }
         #myTable tr th:first-child,
         #myTable tr td:first-child {
@@ -822,8 +829,12 @@ export default function Table() {
           background-color: #fef2f2 !important;
         }
         .cell {
-          max-height: 55px;
+          width: 100%;
+          height: 55px;
+          overflow-x: hidden;
           overflow-y: auto;
+          word-break: break-word;
+          overflow-wrap: anywhere;
         }
         form#myForm {
           width: 100%;
