@@ -818,14 +818,16 @@ export default function App() {
               </button>
             </>
           ) : (
-            <button
-              type="button"
-              className="btn-danger"
-              onClick={() => (isNewFail ? deleteRow() : setConfirmDel(true))}
-              disabled={submitting || !hasSelectedRow}
-            >
-              Xóa
-            </button>
+            !submitting &&
+            hasSelectedRow && (
+              <button
+                type="button"
+                className="btn-danger"
+                onClick={() => (isNewFail ? deleteRow() : setConfirmDel(true))}
+              >
+                Xóa
+              </button>
+            )
           )}
 
           <button type="button" onClick={clearForm} disabled={submitting}>
