@@ -1,41 +1,399 @@
 "use client"
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 
+/* ====================== 1. CẤU HÌNH & HẰNG SỐ ====================== */
+// Ưu tiên đọc URL từ biến toàn cục window (nếu có); nếu không thì dùng URL mặc định bên dưới.
 const GAS_API_URL =
+  (typeof window !== "undefined" && window.VITE_GAS_API_URL) ||
   "https://script.google.com/macros/s/AKfycbyiYjtiysvQGs6D7iCsi8uvZRqut99IdY_WNqQNRa4FPlzAUOnvOgJEMOdSiemkg9Zj/exec";
 
+const ROWS_PER_PAGE = 6;
+const REQUEST_TIMEOUT_MS = 15000;
+const ID_COL = 0; // Cột ID luôn là cột đầu tiên; đổi chỉ số nếu cấu trúc Sheet thay đổi
 const ERROR_CACHE_KEY = "errorRowState";
+const SHOW_DEBUG = true; // Đặt false khi chạy thật để ẩn ô "Giả lập lỗi"
+const VALID_INPUT_TYPES = ["text", "date", "number", "tel", "email", "time", "url", "datetime-local"];
 
-// Chuẩn hóa ngày dd/MM/yyyy -> yyyy-MM-dd cho input[type="date"]
-const formatDateForInput = (rawVal) => {
-  const cleaned = String(rawVal || "").replace(/^['`]+/, "").trim();
-  if (!cleaned) return "";
-  const matchDmy = cleaned.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})(?:[\sT].*)?$/);
-  if (matchDmy) {
-    const [, d, m, y] = matchDmy;
-    return `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
+/* ====================== 2. HÀM TIỆN ÍCH ====================== */
+// Xóa dấu "*" ở cuối tên cột nếu dùng làm ký hiệu trường bắt buộc (vd: "Họ tên *")
+const stripRequiredMark = (label) => String(label || "").replace(/\*$/, "").trim();
+const isRequiredCol = (label) => String(label || "").trim().endsWith("*");
+
+// Chuyển ngày từ Google Sheet / GAS (dd/MM/yyyy, yyyy-MM-dd, hoặc ISO có múi giờ) -> yyyy-MM-dd cho <input type="date">
+const formatDateForInput = (raw) => {
+  const s = String(raw || "").replace(/^['`]+/, "").trim();
+  if (!s) return "";
+
+  // 1. Định dạng Việt Nam: dd/MM/yyyy hoặc dd-MM-yyyy
+  const vn = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})(?:[\sT].*)?$/);
+  if (vn) {
+    return `${vn[3]}-${vn[2].padStart(2, "0")}-${vn[1].padStart(2, "0")}`;
   }
-  const matchYmd = cleaned.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s].*)?$/);
-  if (matchYmd) {
-    const [, y, m, d] = matchYmd;
-    return `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
+
+  // 2. Chuỗi ISO có thông tin múi giờ (vd: 2026-12-03T17:00:00.000Z) -> đổi sang giờ địa phương để tránh lệch ngày
+  if (/^\d{4}-\d{2}-\d{2}T.*(Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
+    const d = new Date(s);
+    if (!Number.isNaN(d.getTime())) {
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, "0");
+      const day = String(d.getDate()).padStart(2, "0");
+      return `${y}-${m}-${day}`;
+    }
   }
-  return cleaned;
+
+  // 3. Định dạng yyyy-MM-dd hoặc yyyy/MM/dd
+  const iso = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+  if (iso) {
+    return `${iso[1]}-${iso[2].padStart(2, "0")}-${iso[3].padStart(2, "0")}`;
+  }
+
+  return s;
 };
 
-// Chuẩn hóa ngày yyyy-MM-dd -> dd/MM/yyyy để lưu lên Sheet
-const formatDateForSheet = (rawVal) => {
-  const cleaned = String(rawVal ?? "").trim();
-  const matchYmd = cleaned.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (matchYmd) {
-    const [, y, m, d] = matchYmd;
-    return `${d}/${m}/${y}`;
-  }
-  return cleaned;
+// yyyy-MM-dd -> dd/MM/yyyy để lưu đồng nhất lên Google Sheets
+const formatDateForSheet = (raw) => {
+  const s = String(raw ?? "").trim();
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : s;
 };
 
-export default function Table() {
-  //--------------State dữ liệu & giao diện---------------//
+// Lấy ID từ một mục lỗi (hỗ trợ cả cấu trúc cũ dạng mảng hoặc object lồng nhau)
+const getErrId = (e) => String((Array.isArray(e) ? e[0] : (e?.id ?? e?.row?.[0])) ?? "");
+
+// Tách danh sách tùy chọn từ chuỗi cấu hình dạng "select:A,B,C" hoặc "radio:Nam,Nữ"
+const parseOptions = (cfg) =>
+  cfg
+    .slice(cfg.indexOf(":") + 1)
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+// Đảm bảo mọi hàng đều có đủ số cột bằng số header (tránh lệch cột do Sheet cắt ô trống cuối hàng)
+const normalizeRows = (rows, colCount) =>
+  rows
+    .filter(Array.isArray)
+    .map((r) => Array.from({ length: colCount }, (_, i) => r[i] ?? ""));
+
+const typeOf = (inputType, i) => String(inputType[i] || "").trim().toLowerCase();
+
+// Hàm dùng chung: cập nhật dòng nếu đã có ID trong danh sách, hoặc thêm mới vào cuối
+const upsertRowById = (rows, targetId, nextRow) => {
+  const exists = rows.some((r) => String(r[ID_COL]) === targetId);
+  return exists
+    ? rows.map((r) => (String(r[ID_COL]) === targetId ? nextRow : r))
+    : [...rows, nextRow];
+};
+
+/* ====================== 3. GỌI API (timeout + kiểm tra nghiêm ngặt) ====================== */
+async function callGas(url, options) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
+
+  try {
+    // redirect: "follow" bắt buộc để đi theo chuyển hướng (302) của Web App Google Apps Script
+    const res = await fetch(url, { redirect: "follow", ...options, signal: ctrl.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+    const text = await res.text();
+    try {
+      return JSON.parse(text);
+    } catch {
+      // Nếu GAS trả về trang HTML đăng nhập hoặc trang lỗi runtime thì báo rõ nguyên nhân
+      throw new Error("GAS không trả về JSON (kiểm tra quyền deploy hoặc lỗi script)");
+    }
+  } catch (err) {
+    if (err.name === "AbortError") {
+      throw new Error("Hết thời gian chờ phản hồi từ máy chủ, vui lòng thử lại");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Chỉ coi là thành công khi GAS xác nhận status === "success" (và có id nếu tạo mới)
+function assertSuccess(res, needId) {
+  if (!res || res.status !== "success") {
+    throw new Error(res?.message || "GAS không xác nhận thao tác thành công");
+  }
+  if (needId && !res.id) {
+    throw new Error("GAS không trả về ID cho bản ghi mới");
+  }
+}
+
+/* ====================== 4. COMPONENT: BẢNG DỮ LIỆU ====================== */
+function DataTable({
+  headers,
+  rows,
+  total,
+  loading,
+  filter,
+  onFilter,
+  page,
+  totalPages,
+  onPage,
+  errorIds,
+  currentId,
+  onPick,
+  locked,
+}) {
+  return (
+    <div className="box" style={{ marginTop: 0 }}>
+      <div className="toolbar">
+        <input
+          type="text"
+          placeholder="Tìm kiếm nhanh trong bảng..."
+          value={filter}
+          onChange={(e) => onFilter(e.target.value)}
+        />
+        <span className="count">
+          {loading ? "Đang tải..." : `Hiển thị ${rows.length} / ${total} bản ghi`}
+        </span>
+      </div>
+
+      <div className={"wrap" + (loading ? " busy" : "")}>
+        <table>
+          <thead>
+            <tr>
+              {headers.map((h, i) =>
+                i === ID_COL ? null : <th key={i}>{stripRequiredMark(h)}</th>
+              )}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.length === 0 ? (
+              <tr>
+                <td
+                  colSpan={Math.max(headers.length - 1, 1)}
+                  style={{ textAlign: "center", color: "#6b7280" }}
+                >
+                  {loading ? "Đang tải dữ liệu..." : "Không có dữ liệu phù hợp."}
+                </td>
+              </tr>
+            ) : (
+              rows.map((row) => {
+                const id = String(row[ID_COL]);
+                const cls = [
+                  errorIds.has(id) && "err",
+                  id === currentId && "selected",
+                ]
+                  .filter(Boolean)
+                  .join(" ");
+
+                // Khóa chọn dòng khác khi đang gửi request để tránh ghi đè dữ liệu form
+                const pick = () => !locked && onPick(row);
+
+                return (
+                  <tr
+                    key={id}
+                    tabIndex={0}
+                    aria-selected={id === currentId}
+                    className={cls || undefined}
+                    onClick={pick}
+                    onKeyDown={(e) => e.key === "Enter" && pick()}
+                  >
+                    {row.map((c, i) =>
+                      i === ID_COL ? null : (
+                        <td key={i}>
+                          <div className="cell">{c}</div>
+                        </td>
+                      )
+                    )}
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="pager">
+        <button type="button" onClick={() => onPage(1)} disabled={page === 1}>
+          First
+        </button>
+        <button type="button" onClick={() => onPage(page - 1)} disabled={page === 1}>
+          Prev
+        </button>
+        <strong>
+          {page} / {totalPages}
+        </strong>
+        <button type="button" onClick={() => onPage(page + 1)} disabled={page === totalPages}>
+          Next
+        </button>
+        <button type="button" onClick={() => onPage(totalPages)} disabled={page === totalPages}>
+          Last
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* ====================== 5. COMPONENT: FORM ĐỘNG ====================== */
+function RecordForm({ headers, inputType, formData, onChange, formRef }) {
+  if (headers.length === 0) return null;
+
+  // Ô kiểu "option:" lưu nhiều lựa chọn cách nhau bởi dấu phẩy
+  const toggleOption = (col, opt, checked) => {
+    const cur = String(formData[col] || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const next = checked
+      ? Array.from(new Set([...cur, opt]))
+      : cur.filter((x) => x !== opt);
+    onChange(col, next.join(", "));
+  };
+
+  return (
+    <form ref={formRef} className="box" onSubmit={(e) => e.preventDefault()}>
+      {headers.map((col, idx) => {
+        if (idx === ID_COL) return null; // Ẩn cột ID hệ thống khỏi giao diện nhập liệu
+
+        const required = isRequiredCol(col);
+        const displayName = stripRequiredMark(col);
+        const raw = inputType[idx] ? String(inputType[idx]).trim() : "textarea";
+        const low = raw.toLowerCase();
+        const val = formData[col] ?? "";
+        const fid = `f-${idx}`;
+        const isRadio = low.startsWith("radio:");
+        let control;
+
+        if (low.startsWith("select:")) {
+          control = (
+            <select
+              id={fid}
+              value={val}
+              required={required}
+              onChange={(e) => onChange(col, e.target.value)}
+            >
+              <option value="">-- Chọn {displayName} --</option>
+              {parseOptions(raw).map((o) => (
+                <option key={o} value={o}>
+                  {o}
+                </option>
+              ))}
+            </select>
+          );
+        } else if (isRadio) {
+          control = (
+            <fieldset>
+              <legend>
+                {displayName} {required && <span className="req">*</span>}
+              </legend>
+              {parseOptions(raw).map((o) => (
+                <label key={o} className="chip">
+                  <input
+                    type="radio"
+                    name={col}
+                    checked={String(val) === o}
+                    onChange={() => onChange(col, o)}
+                  />
+                  {o}
+                </label>
+              ))}
+            </fieldset>
+          );
+        } else if (low.startsWith("option:")) {
+          const selected = String(val)
+            .split(",")
+            .map((s) => s.trim());
+          control = (
+            <>
+              <input
+                id={fid}
+                type="text"
+                placeholder={`Chọn hoặc nhập ${displayName}...`}
+                value={val}
+                required={required}
+                onChange={(e) => onChange(col, e.target.value)}
+              />
+              <div>
+                {parseOptions(raw).map((o) => (
+                  <label key={o} className="chip">
+                    <input
+                      type="checkbox"
+                      checked={selected.includes(o)}
+                      onChange={(e) => toggleOption(col, o, e.target.checked)}
+                    />
+                    {o}
+                  </label>
+                ))}
+              </div>
+            </>
+          );
+        } else if (low === "textarea") {
+          control = (
+            <textarea
+              id={fid}
+              rows={2}
+              value={val}
+              required={required}
+              onChange={(e) => onChange(col, e.target.value)}
+            />
+          );
+        } else {
+          control = (
+            <input
+              id={fid}
+              type={VALID_INPUT_TYPES.includes(low) ? low : "text"}
+              value={val}
+              required={required}
+              onChange={(e) => onChange(col, e.target.value)}
+            />
+          );
+        }
+
+        return (
+          <div className="field" key={idx}>
+            {!isRadio && (
+              <label className="f" htmlFor={fid}>
+                {displayName} {required && <span className="req">*</span>}
+              </label>
+            )}
+            {control}
+          </div>
+        );
+      })}
+    </form>
+  );
+}
+
+/* ====================== 6. COMPONENT: DANH SÁCH LỖI CHƯA ĐỒNG BỘ ====================== */
+function ErrorList({ items, onPick, onRetry, onClear, disabled }) {
+  if (items.length === 0) return null;
+
+  return (
+    <div className="box errbox">
+      <div className="toolbar" style={{ color: "#991b1b" }}>
+        <strong>Chưa đồng bộ ({items.length})</strong>
+        <button type="button" onClick={onClear} disabled={disabled}>
+          Xóa tất cả
+        </button>
+      </div>
+      <ul>
+        {items.map((e, i) => (
+          <li key={getErrId(e) + i}>
+            <span>
+              <strong>ID:</strong> {getErrId(e)} · <strong>Action:</strong>{" "}
+              {e?.action || "unknown"} · {e?.createdAt || ""}
+            </span>
+            <span className="btns">
+              <button type="button" onClick={() => onPick(e)} disabled={disabled}>
+                Đưa lên form
+              </button>
+              <button type="button" onClick={() => onRetry(e)} disabled={disabled}>
+                Thử lại
+              </button>
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/* ====================== 7. COMPONENT CHÍNH ====================== */
+export default function App() {
   const [data, setData] = useState([]);
   const [headers, setHeaders] = useState([]);
   const [inputType, setInputType] = useState([]);
@@ -44,59 +402,65 @@ export default function Table() {
   const [loading, setLoading] = useState(true);
   const [formData, setFormData] = useState({});
   const [submitting, setSubmitting] = useState(false);
-  const [statusNotice, setStatusNotice] = useState({ text: "", type: "info" });
+  const [confirmDel, setConfirmDel] = useState(false);
+  const [notice, setNotice] = useState({ text: "", type: "info" });
   const [simulateError, setSimulateError] = useState(false);
 
-  // Khôi phục danh sách lỗi từ localStorage ngay khi khởi tạo
+  // Khóa tức thì chống bấm đúp khi state chưa kịp re-render
+  const busyRef = useRef(false);
+  const formRef = useRef(null);
+  const prevFilteredLenRef = useRef(0);
+
+  // Khôi phục hàng đợi lỗi từ localStorage khi khởi tạo
   const [errorRow, setErrorRow] = useState(() => {
     try {
-      const saved = localStorage.getItem(ERROR_CACHE_KEY);
-      const parsed = saved ? JSON.parse(saved) : [];
-      return Array.isArray(parsed) ? parsed : [];
+      const p = JSON.parse(localStorage.getItem(ERROR_CACHE_KEY) || "[]");
+      return Array.isArray(p) ? p : [];
     } catch {
       return [];
     }
   });
 
+  // Đồng bộ danh sách lỗi xuống localStorage mỗi khi thay đổi
   useEffect(() => {
     try {
       localStorage.setItem(ERROR_CACHE_KEY, JSON.stringify(errorRow));
     } catch {
-      // Bỏ qua nếu trình duyệt chặn storage
+      // Bỏ qua nếu trình duyệt chặn localStorage (chế độ riêng tư khắt khe)
     }
   }, [errorRow]);
 
   const showNotice = useCallback((text, type = "info") => {
-    setStatusNotice({ text, type });
+    setNotice({ text, type });
   }, []);
 
-  const buildEmptyForm = useCallback((cols) => {
-    const empty = {};
-    cols.forEach((col) => {
-      empty[col] = "";
-    });
-    return empty;
-  }, []);
+  // Thông báo thành công/thông tin tự ẩn sau 5 giây; thông báo lỗi giữ lại để người dùng đọc kỹ
+  useEffect(() => {
+    if (!notice.text || notice.type === "error") return;
+    const t = setTimeout(() => setNotice({ text: "", type: "info" }), 5000);
+    return () => clearTimeout(t);
+  }, [notice]);
 
+  const buildEmptyForm = useCallback(
+    (cols) => Object.fromEntries(cols.map((c) => [c, ""])),
+    []
+  );
+
+  /* ---- Tải dữ liệu từ GAS (GET) ---- */
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      const url = `${GAS_API_URL}${GAS_API_URL.includes("?") ? "&" : "?"}t=${Date.now()}`;
-      const response = await fetch(url, { method: "GET", redirect: "follow" });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const json = await response.json();
-      if (json.status === "error") throw new Error(json.message || "Lỗi tải dữ liệu");
+      const sep = GAS_API_URL.includes("?") ? "&" : "?";
+      const json = await callGas(`${GAS_API_URL}${sep}t=${Date.now()}`);
+      if (json.status === "error") {
+        throw new Error(json.message || "Lỗi tải dữ liệu từ GAS");
+      }
 
-      const fetchedHeaders = Array.isArray(json.header) ? json.header : [];
-      const fetchedInputType = Array.isArray(json.inputType) ? json.inputType : [];
-      const fetchedData = Array.isArray(json.data) ? json.data : [];
-
-      setHeaders(fetchedHeaders);
-      setInputType(fetchedInputType);
-      setData(fetchedData);
-      setFormData((prev) =>
-        Object.keys(prev).length === 0 ? buildEmptyForm(fetchedHeaders) : prev
-      );
+      const h = Array.isArray(json.header) ? json.header : [];
+      setHeaders(h);
+      setInputType(Array.isArray(json.inputType) ? json.inputType : []);
+      setData(normalizeRows(Array.isArray(json.data) ? json.data : [], h.length));
+      setFormData((prev) => (Object.keys(prev).length === 0 ? buildEmptyForm(h) : prev));
     } catch (err) {
       showNotice(`Lỗi tải dữ liệu: ${err.message}`, "error");
     } finally {
@@ -108,1033 +472,733 @@ export default function Table() {
     fetchData();
   }, [fetchData]);
 
-  // Tập hợp ID lỗi để tra cứu O(1) khi render bảng
-  const errorIdSet = useMemo(() => {
-    const ids = new Set();
-    errorRow.forEach((err) => {
-      const idVal = Array.isArray(err) ? err[0] : (err?.id ?? err?.row?.[0]);
-      if (idVal !== undefined && idVal !== null && idVal !== "") {
-        ids.add(String(idVal));
-      }
-    });
-    return ids;
-  }, [errorRow]);
+  /* ---- Trạng thái dẫn xuất ---- */
+  const errorIds = useMemo(
+    () => new Set(errorRow.map(getErrId).filter(Boolean)),
+    [errorRow]
+  );
+  const idKey = headers[ID_COL];
+  const currentId = String(formData[idKey] ?? "").trim();
+  const isNewFail = currentId.startsWith("NEW_");
+  const hasSelectedRow = useMemo(
+    () => !!currentId && data.some((r) => String(r[ID_COL]) === currentId),
+    [data, currentId]
+  );
+  const isEditingExisting = hasSelectedRow && !isNewFail;
 
-  // Xác định trạng thái bản ghi đang chọn trực tiếp từ formData.ID (loại bỏ state indexRow dư thừa)
-  const currentId = String(formData.ID ?? "").trim();
-  const isNewFailRecord = currentId.startsWith("NEW_");
-  const hasSelectedRow = useMemo(() => {
-    if (!currentId) return false;
-    return data.some((row) => String(row?.[0] ?? "") === currentId);
-  }, [data, currentId]);
+  useEffect(() => {
+    setConfirmDel(false);
+  }, [currentId]);
 
-  //--------------Lọc dữ liệu & Phân trang---------------//
+  /* ---- Lọc (bỏ qua cột ID) & phân trang ---- */
   const filteredData = useMemo(() => {
-    const keyword = filter.trim().toLowerCase();
-    if (!keyword) return data;
-    return data.filter(
-      (row) =>
-        Array.isArray(row) &&
-        row.some((cell) => String(cell ?? "").toLowerCase().includes(keyword))
+    const kw = filter.trim().toLowerCase();
+    if (!kw) return data;
+    return data.filter((r) =>
+      r.some((c, i) => i !== ID_COL && String(c ?? "").toLowerCase().includes(kw))
     );
   }, [data, filter]);
 
-  const rowPerPage = 6;
-  const totalPages = Math.max(1, Math.ceil(filteredData.length / rowPerPage));
+  const totalPages = Math.max(1, Math.ceil(filteredData.length / ROWS_PER_PAGE));
 
+  // Khi thay đổi từ khóa tìm kiếm, quay về trang 1 để xem kết quả khớp đầu tiên
   useEffect(() => {
-    setPage(totalPages);
-  }, [totalPages]);
+    setPage(1);
+  }, [filter]);
 
-  const pagination = useMemo(() => {
-    const end = filteredData.length - (totalPages - page) * rowPerPage;
-    const start = end - rowPerPage;
-    return start <= 0
-      ? filteredData.slice(0, rowPerPage)
-      : filteredData.slice(start, end);
-  }, [filteredData, totalPages, page]);
+  // Khi có bản ghi mới được thêm vào (độ dài tăng lên), nhảy tới trang cuối chứa dòng mới
+  useEffect(() => {
+    if (filteredData.length > prevFilteredLenRef.current) {
+      setPage(totalPages);
+    }
+    prevFilteredLenRef.current = filteredData.length;
+  }, [filteredData.length, totalPages]);
 
-  //--------------Hàm findRow() đổ dữ liệu từ bảng xuống Form------------------//
-  const findRow = useCallback(
-    (rowData) => {
-      if (!Array.isArray(rowData) || headers.length === 0) return;
+  const safePage = Math.min(page, totalPages);
 
-      const nextForm = {};
-      headers.forEach((colName, idx) => {
-        const colType = String(inputType[idx] || "").trim().toLowerCase();
-        nextForm[colName] =
-          colType === "date" ? formatDateForInput(rowData[idx]) : (rowData[idx] ?? "");
-      });
-      setFormData(nextForm);
-      setStatusNotice({ text: "", type: "info" });
-    },
+  const pageRows = useMemo(() => {
+    // Trang cuối đủ ROWS_PER_PAGE dòng, phần dư nằm ở đầu giúp dòng mới nhất dễ quan sát
+    const end = Math.max(0, filteredData.length - (totalPages - safePage) * ROWS_PER_PAGE);
+    return filteredData.slice(Math.max(0, end - ROWS_PER_PAGE), end);
+  }, [filteredData, totalPages, safePage]);
+
+  /* ---- Chuyển đổi hàng (mảng) <-> form (object) ---- */
+  const rowToForm = useCallback(
+    (row) =>
+      Object.fromEntries(
+        headers.map((h, i) => [
+          h,
+          typeOf(inputType, i) === "date"
+            ? formatDateForInput(row[i])
+            : (row[i] ?? ""),
+        ])
+      ),
     [headers, inputType]
   );
 
-  //--------------Hàm xây bảng động (renderDynamicTable)------------------//
-  const renderDynamicTable = () => {
-    if (loading) {
-      return <p>Đang tải dữ liệu bảng...</p>;
+  const formToRow = (form) =>
+    headers.map((h, i) =>
+      typeOf(inputType, i) === "date"
+        ? formatDateForSheet(form[h])
+        : (form[h] ?? "")
+    );
+
+  const pickRow = useCallback(
+    (row) => {
+      setFormData(rowToForm(row));
+      setNotice({ text: "", type: "info" });
+
+      // Trên màn hình nhỏ, tự động cuộn tới form để người dùng thấy dữ liệu đã nạp
+      if (typeof window !== "undefined" && window.innerWidth <= 768 && formRef.current) {
+        formRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    },
+    [rowToForm]
+  );
+
+  // Kiểm tra dữ liệu đầu vào trước khi gửi tạo mới hoặc cập nhật
+  const validateForm = (form) => {
+    const hasContent = headers.some(
+      (h, i) => i !== ID_COL && String(form[h] ?? "").trim() !== ""
+    );
+    if (!hasContent) {
+      showNotice("Vui lòng nhập ít nhất một thông tin trước khi lưu.", "error");
+      return false;
     }
 
-    return (
-      <>
-        <div id="table-container">
-          <div className="table-toolbar">
-            <input
-              type="text"
-              placeholder="Tìm kiếm nhanh trong bảng..."
-              value={filter}
-              onChange={(e) => {
-                setFilter(e.target.value);
-                setPage(1);
-              }}
-            />
-            <span className="table-count">
-              Hiển thị {pagination.length} / {filteredData.length} bản ghi
-            </span>
-          </div>
-          <table id="myTable">
-            <thead>
-              <tr>
-                {headers.map((colTitle, index) => (
-                  <th key={index}>{colTitle}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {pagination.length === 0 ? (
-                <tr>
-                  <td colSpan={Math.max(headers.length, 1)} style={{ textAlign: "center", color: "#6b7280" }}>
-                    Không có dữ liệu phù hợp.
-                  </td>
-                </tr>
-              ) : (
-                pagination.map((rowData, rowIdx) => {
-                  const rowId = String(rowData?.[0] ?? "");
-                  const isError = errorIdSet.has(rowId);
-                  const isSelected = currentId !== "" && rowId === currentId;
-                  const rowClasses = [
-                    isError ? "error-row" : "",
-                    isSelected ? "selected-row" : "",
-                  ]
-                    .filter(Boolean)
-                    .join(" ");
+    for (let i = 0; i < headers.length; i++) {
+      if (i === ID_COL) continue;
+      const col = headers[i];
+      if (isRequiredCol(col) && !String(form[col] ?? "").trim()) {
+        showNotice(`Vui lòng nhập trường bắt buộc: "${stripRequiredMark(col)}"`, "error");
+        return false;
+      }
+    }
 
-                  return (
-                    <tr
-                      key={`${rowId}-${rowIdx}`}
-                      id={rowId}
-                      onClick={() => findRow(rowData)}
-                      className={rowClasses || undefined}
-                    >
-                      {rowData.map((cellData, cellIndex) => (
-                        <td key={cellIndex}>
-                          <div className="cell">{cellData}</div>
-                        </td>
-                      ))}
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        <div className="pagination-bar">
-          <button type="button" onClick={() => setPage(1)} disabled={page === 1}>
-            First
-          </button>
-          <button type="button" onClick={() => setPage(page - 1)} disabled={page === 1}>
-            Prev
-          </button>
-          <span>
-            {page} / {totalPages}
-          </span>
-          <button type="button" onClick={() => setPage(page + 1)} disabled={page === totalPages}>
-            Next
-          </button>
-          <button type="button" onClick={() => setPage(totalPages)} disabled={page === totalPages}>
-            Last
-          </button>
-        </div>
-      </>
-    );
+    return true;
   };
 
-  //--------------Hàm xây form động từ headers và inputType------------------//
-  const renderDynamicForm = () => {
-    if (loading || headers.length === 0) return null;
-
-    const handleInputChange = (colName, value) => {
-      setFormData((prev) => ({
-        ...prev,
-        [colName]: value,
-      }));
-    };
-
-    const handleCheckboxOptionChange = (colName, optionVal, checked) => {
-      const currentRaw = String(formData[colName] || "");
-      const currentItems = currentRaw
-        ? currentRaw.split(",").map((item) => item.trim()).filter(Boolean)
-        : [];
-
-      const updatedItems = checked
-        ? Array.from(new Set([...currentItems, optionVal]))
-        : currentItems.filter((item) => item !== optionVal);
-
-      handleInputChange(colName, updatedItems.join(", "));
-    };
-
-    const validInputTypes = [
-      "text",
-      "date",
-      "number",
-      "tel",
-      "email",
-      "time",
-      "url",
-      "datetime-local",
-    ];
-
-    return (
-      <form id="myForm" onSubmit={(e) => e.preventDefault()}>
-        {headers.map((colName, idx) => {
-          const rawConfig = inputType[idx] ? String(inputType[idx]).trim() : "textarea";
-          const lowerConfig = rawConfig.toLowerCase();
-          const currentValue = formData[colName] ?? "";
-          const fieldId = `field-${idx}-${colName}`;
-
-          if (lowerConfig.startsWith("select:")) {
-            const options = rawConfig
-              .slice(rawConfig.indexOf(":") + 1)
-              .split(",")
-              .map((opt) => opt.trim())
-              .filter(Boolean);
-
-            return (
-              <div key={idx}>
-                <label htmlFor={fieldId}>{colName}</label>
-                <select
-                  id={fieldId}
-                  name={colName}
-                  value={currentValue}
-                  onChange={(e) => handleInputChange(colName, e.target.value)}
-                >
-                  <option value="">-- Chọn {colName} --</option>
-                  {options.map((opt, optIdx) => (
-                    <option key={optIdx} value={opt}>
-                      {opt}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            );
-          }
-
-          if (lowerConfig.startsWith("radio:")) {
-            const options = rawConfig
-              .slice(rawConfig.indexOf(":") + 1)
-              .split(",")
-              .map((opt) => opt.trim())
-              .filter(Boolean);
-
-            return (
-              <div key={idx}>
-                <label>{colName}</label>
-                <div>
-                  {options.map((opt, optIdx) => (
-                    <label key={optIdx}>
-                      <input
-                        type="radio"
-                        name={colName}
-                        value={opt}
-                        checked={String(currentValue) === opt}
-                        onChange={(e) => handleInputChange(colName, e.target.value)}
-                      />
-                      <span>{opt}</span>
-                    </label>
-                  ))}
-                </div>
-              </div>
-            );
-          }
-
-          if (lowerConfig.startsWith("option:")) {
-            const options = rawConfig
-              .slice(rawConfig.indexOf(":") + 1)
-              .split(",")
-              .map((opt) => opt.trim())
-              .filter(Boolean);
-
-            const selectedList = String(currentValue)
-              .split(",")
-              .map((item) => item.trim())
-              .filter(Boolean);
-
-            return (
-              <div key={idx}>
-                <label htmlFor={fieldId}>{colName}</label>
-                <input
-                  id={fieldId}
-                  type="text"
-                  name={colName}
-                  placeholder={`Chọn hoặc nhập ${colName}...`}
-                  value={currentValue}
-                  onChange={(e) => handleInputChange(colName, e.target.value)}
-                />
-                <div>
-                  {options.map((opt, optIdx) => (
-                    <label key={optIdx}>
-                      <input
-                        type="checkbox"
-                        checked={selectedList.includes(opt)}
-                        onChange={(e) =>
-                          handleCheckboxOptionChange(colName, opt, e.target.checked)
-                        }
-                      />
-                      <span>{opt}</span>
-                    </label>
-                  ))}
-                </div>
-              </div>
-            );
-          }
-
-          if (lowerConfig === "textarea") {
-            return (
-              <div key={idx}>
-                <label htmlFor={fieldId}>{colName}</label>
-                <textarea
-                  id={fieldId}
-                  name={colName}
-                  rows="2"
-                  value={currentValue}
-                  onChange={(e) => handleInputChange(colName, e.target.value)}
-                />
-              </div>
-            );
-          }
-
-          const normalType = validInputTypes.includes(lowerConfig) ? lowerConfig : "text";
-
-          return (
-            <div key={idx}>
-              <label htmlFor={fieldId}>{colName}</label>
-              <input
-                id={fieldId}
-                type={normalType}
-                name={colName}
-                value={currentValue}
-                readOnly={idx === 0}
-                onChange={(e) => handleInputChange(colName, e.target.value)}
-              />
-            </div>
-          );
-        })}
-      </form>
-    );
-  };
-
-  //--------------Khối xử lý & hiển thị các nút chức năng CRUD------------------//
-  const sendData = async (action, targetFormData) => {
-    const cleanedForm = {};
-    const cleanedRow = [];
-    headers.forEach((header, index) => {
-      const type = String(inputType[index] || "").trim().toLowerCase();
-      cleanedForm[header] =
-        type === "date"
-          ? formatDateForSheet(targetFormData[header])
-          : (targetFormData[header] ?? "");
-      cleanedRow[index] = cleanedForm[header];
-    });
-
-    const recordId = String(cleanedRow[0] ?? "");
-
+  /* ---- Gửi dữ liệu lên GAS (POST) ---- */
+  const sendData = async (action, form) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setSubmitting(true);
+
+    const row = formToRow(form);
+    const recordId = String(row[ID_COL] ?? "");
+    const payloadData = Object.fromEntries(
+      headers.map((h, i) => [stripRequiredMark(h), row[i]])
+    );
+
     try {
       if (simulateError) {
         throw new Error("Giả lập lỗi kết nối API GAS");
       }
 
-      const response = await fetch(GAS_API_URL, {
+      const res = await callGas(GAS_API_URL, {
         method: "POST",
-        redirect: "follow",
-        headers: {
-          "Content-Type": "text/plain;charset=utf-8",
-        },
-        body: JSON.stringify({
-          action,
-          id: recordId,
-          data: cleanedForm,
-        }),
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({ action, id: recordId, data: payloadData }),
       });
-
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-
-      const rawText = await response.text();
-      let res = {};
-      if (rawText) {
-        try {
-          res = JSON.parse(rawText);
-        } catch {
-          res = { status: "success", message: rawText };
-        }
-      }
-
-      if (res && res.status === "error") {
-        throw new Error(res.message || "Lỗi xử lý từ GAS");
-      }
+      assertSuccess(res, action === "create");
 
       const realId = String(res.id ?? recordId);
-      const syncedRow = headers.map((h, idx) =>
-        idx === 0 ? realId : (cleanedForm[h] ?? "")
-      );
+      const synced = row.map((v, i) => (i === ID_COL ? realId : v));
 
       if (action === "create") {
-        // Cập nhật lại dòng tạm NEW_ trên bảng thành ID thật từ GAS (hoặc thêm mới nếu chưa có)
-        setData((prev) => {
-          const existsTemp = prev.some((row) => String(row[0]) === recordId);
-          return existsTemp
-            ? prev.map((row) => (String(row[0]) === recordId ? syncedRow : row))
-            : [...prev, syncedRow];
-        });
-        //setFormData((prev) => ({ ...prev, [headers[0]]: realId }));
-        setFormData(buildEmptyForm(headers));
-        showNotice(`Đã tạo mới bản ghi thành công (ID: ${realId}).`, "success");
+        setData((p) => upsertRowById(p, recordId, synced));
       } else if (action === "update") {
-        setData((prev) =>
-          prev.map((row) => (String(row[0]) === recordId ? syncedRow : row))
-        );
-        setFormData(buildEmptyForm(headers));
-        showNotice(`Đã cập nhật bản ghi (ID: ${recordId}).`, "success");
-      } else if (action === "delete") {
-        setData((prev) => prev.filter((row) => String(row[0]) !== recordId));
-        setFormData(buildEmptyForm(headers));
-        showNotice(`Đã xóa bản ghi (ID: ${recordId}).`, "success");
+        setData((p) => p.map((r) => (String(r[ID_COL]) === recordId ? synced : r)));
+      } else {
+        setData((p) => p.filter((r) => String(r[ID_COL]) !== recordId));
       }
 
-      // Gỡ khỏi danh sách lỗi nếu đồng bộ thành công
-      setErrorRow((prev) =>
-        prev.filter((err) => {
-          const errId = Array.isArray(err) ? err[0] : (err?.id ?? err?.row?.[0]);
-          return String(errId) !== recordId;
-        })
+      // Chỉ xóa form nếu người dùng chưa chuyển sang bản ghi khác trong lúc chờ API
+      setFormData((p) =>
+        String(p[idKey] ?? "") === recordId ? buildEmptyForm(headers) : p
       );
+
+      const label = { create: "tạo mới", update: "cập nhật", delete: "xóa" }[action];
+      showNotice(`Đã ${label} bản ghi thành công (ID: ${realId}).`, "success");
+
+      // Gỡ bản ghi khỏi hàng đợi lỗi sau khi đồng bộ thành công
+      setErrorRow((p) => p.filter((e) => getErrId(e) !== recordId));
     } catch (err) {
-      // Cập nhật hoặc thêm mới vào errorRow (không tạo trùng ID)
-      setErrorRow((prev) => {
-        const nextItem = {
+      // Lưu hoặc cập nhật bản ghi lỗi vào danh sách chờ đồng bộ lại
+      setErrorRow((p) => {
+        const item = {
           id: recordId,
           action,
           createdAt: new Date().toLocaleString("vi-VN"),
-          row: cleanedRow,
+          row,
         };
-        const existsIdx = prev.findIndex((item) => {
-          const itemId = Array.isArray(item) ? item[0] : (item?.id ?? item?.row?.[0]);
-          return String(itemId) === recordId;
-        });
-        if (existsIdx >= 0) {
-          const cloned = [...prev];
-          cloned[existsIdx] = nextItem;
-          return cloned;
-        }
-        return [...prev, nextItem];
+        const idx = p.findIndex((e) => getErrId(e) === recordId);
+        return idx >= 0 ? p.map((e, k) => (k === idx ? item : e)) : [...p, item];
       });
       showNotice(`Lỗi thao tác (${action}): ${err.message}`, "error");
     } finally {
+      busyRef.current = false;
       setSubmitting(false);
     }
   };
 
+  /* ---- Các thao tác CRUD ---- */
   const addRow = () => {
-    const idCol = headers[0] || "ID";
-    const existingId = String(formData[idCol] ?? "").trim();
-    // Nếu đang gửi lại bản ghi NEW_ bị lỗi thì giữ nguyên ID tạm; ngược lại luôn tạo mã NEW_ mới
-    const targetId = existingId.startsWith("NEW_") ? existingId : `NEW_${Date.now()}`;
+    if (!validateForm(formData)) return;
 
-    const updatedFormData = {
-      ...formData,
-      [idCol]: targetId,
-    };
+    // Nếu đang gửi lại bản ghi lỗi tạm thì giữ nguyên ID NEW_; nếu tạo mới / tạo bản sao thì sinh ID tạm mới
+    const targetId = isNewFail ? currentId : `NEW_${Date.now()}`;
+    const nextForm = { ...formData, [idKey]: targetId };
+    const optimisticRow = formToRow(nextForm);
 
-    const optimisticRow = headers.map((h, idx) => {
-      if (idx === 0) return targetId;
-      const type = String(inputType[idx] || "").trim().toLowerCase();
-      return type === "date"
-        ? formatDateForSheet(updatedFormData[h])
-        : (updatedFormData[h] ?? "");
-    });
-
-    setFormData(updatedFormData);
-    setData((prev) => {
-      const existsIdx = prev.findIndex((r) => String(r[0]) === targetId);
-      if (existsIdx >= 0) {
-        const cloned = [...prev];
-        cloned[existsIdx] = optimisticRow;
-        return cloned;
-      }
-      return [...prev, optimisticRow];
-    });
-
-    sendData("create", updatedFormData);
+    setFormData(nextForm);
+    setData((p) => upsertRowById(p, targetId, optimisticRow));
+    sendData("create", nextForm);
   };
 
   const updateRow = () => {
-    if (isNewFailRecord) {
-      showNotice("Bản ghi tạm (NEW_) chưa lưu lên Sheet, chỉ có thể Tạo Mới hoặc Xóa.", "error");
-      return;
+    if (isNewFail) {
+      return showNotice(
+        "Bản ghi tạm (NEW_) chưa lưu lên Sheet, chỉ có thể Tạo Mới hoặc Xóa.",
+        "error"
+      );
     }
-    if (!currentId || !hasSelectedRow) {
-      showNotice("Lỗi cập nhật: Không tìm thấy ID trùng khớp trong dữ liệu!", "error");
-      return;
+    if (!hasSelectedRow) {
+      return showNotice("Không tìm thấy ID trùng khớp trong dữ liệu!", "error");
     }
+    if (!validateForm(formData)) return;
+
     sendData("update", formData);
   };
 
   const deleteRow = () => {
-    if (!currentId || !hasSelectedRow) {
-      showNotice("Lỗi xóa: Không tìm thấy ID trùng khớp trong dữ liệu!", "error");
-      return;
+    if (!hasSelectedRow) {
+      return showNotice("Không tìm thấy ID trùng khớp trong dữ liệu!", "error");
     }
 
-    // Nếu ID bắt đầu bằng NEW_, xóa trực tiếp trên bảng & errorRow mà không gửi lên GAS
-    if (isNewFailRecord) {
-      setData((prev) => prev.filter((row) => String(row[0]) !== currentId));
-      setErrorRow((prev) =>
-        prev.filter((err) => {
-          const errId = Array.isArray(err) ? err[0] : (err?.id ?? err?.row?.[0]);
-          return String(errId) !== currentId;
-        })
-      );
+    // Bản ghi tạm chưa có trên Google Sheet: xóa trực tiếp trên giao diện và hàng đợi lỗi
+    if (isNewFail) {
+      setData((p) => p.filter((r) => String(r[ID_COL]) !== currentId));
+      setErrorRow((p) => p.filter((e) => getErrId(e) !== currentId));
       setFormData(buildEmptyForm(headers));
-      showNotice(`Đã xóa bản ghi tạm (${currentId}) khỏi giao diện.`, "success");
-      return;
+      return showNotice(`Đã xóa bản ghi tạm (${currentId}).`, "success");
     }
 
+    setConfirmDel(false);
     sendData("delete", formData);
   };
 
   const clearForm = () => {
     setFormData(buildEmptyForm(headers));
+    setConfirmDel(false);
     showNotice("Đã làm mới form.", "info");
   };
 
-  const clearErrorCache = () => {
+  const clearErrors = () => {
     setErrorRow([]);
-    localStorage.removeItem(ERROR_CACHE_KEY);
-    showNotice("Đã xóa toàn bộ cache lỗi.", "info");
+    showNotice("Đã xóa toàn bộ danh sách lỗi.", "info");
   };
 
-  const renderButtons = () => {
-    const createButtonLabel = submitting
-      ? "Đang xử lý..."
-      : isNewFailRecord
-      ? "Gửi lại Tạo Mới"
-      : !hasSelectedRow
-      ? "Tạo Mới"
-      : "Tạo Bản Sao";
+  const retryError = (e) => {
+    const nextForm = rowToForm(e.row || e);
+    setFormData(nextForm);
+    sendData(e.action && e.action !== "unknown" ? e.action : "create", nextForm);
+  };
 
-    return (
-      <div className="crud-panel">
-        {statusNotice.text && (
-          <p className={`status-msg status-${statusNotice.type}`}>{statusNotice.text}</p>
+  const primaryCreateLabel = submitting
+    ? "Đang xử lý..."
+    : isNewFail
+      ? "Gửi lại Tạo Mới"
+      : isEditingExisting
+        ? "Tạo Bản Sao"
+        : "Tạo Mới";
+
+  return (
+    <div className="app">
+      <style>{CSS}</style>
+
+      <div className="top">
+        <button type="button" onClick={fetchData} disabled={loading || submitting}>
+          {loading ? "Đang tải..." : "Reload dữ liệu"}
+        </button>
+
+        {SHOW_DEBUG && (
+          <label className="chip" style={{ margin: 0 }}>
+            <input
+              type="checkbox"
+              checked={simulateError}
+              onChange={(e) => setSimulateError(e.target.checked)}
+            />
+            Giả lập lỗi gửi API
+          </label>
         )}
-        <div className="crud-buttons">
-          <button type="button" onClick={addRow} disabled={submitting}>
-            {createButtonLabel}
-          </button>
-          <button
-            type="button"
-            onClick={updateRow}
-            disabled={submitting || !hasSelectedRow || isNewFailRecord}
-            title={isNewFailRecord ? "Bản ghi NEW_ chỉ được Tạo Mới, không thể Cập Nhật" : ""}
-          >
-            Cập Nhật
-          </button>
-          <button
-            type="button"
-            onClick={deleteRow}
-            disabled={submitting || !hasSelectedRow}
-          >
-            Xóa
-          </button>
+      </div>
+
+      <div style={{ marginTop: 12 }}>
+        <DataTable
+          headers={headers}
+          rows={pageRows}
+          total={filteredData.length}
+          loading={loading}
+          filter={filter}
+          onFilter={setFilter}
+          page={safePage}
+          totalPages={totalPages}
+          onPage={setPage}
+          errorIds={errorIds}
+          currentId={currentId}
+          onPick={pickRow}
+          locked={submitting}
+        />
+      </div>
+
+      <RecordForm
+        formRef={formRef}
+        headers={headers}
+        inputType={inputType}
+        formData={formData}
+        onChange={(c, v) => setFormData((p) => ({ ...p, [c]: v }))}
+      />
+
+      <div className="box" role="region" aria-label="Thao tác">
+        <div aria-live="polite" className="notice-row">
+          {notice.text && (
+            <div className={"msg " + notice.type}>
+              <span>{notice.text}</span>
+              <button
+                type="button"
+                className="msg-close"
+                aria-label="Đóng thông báo"
+                onClick={() => setNotice({ text: "", type: "info" })}
+              >
+                ×
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="btns">
+          {isEditingExisting ? (
+            <>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={updateRow}
+                disabled={submitting}
+              >
+                {submitting ? "Đang cập nhật..." : "Cập Nhật"}
+              </button>
+              <button type="button" onClick={addRow} disabled={submitting}>
+                {primaryCreateLabel}
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={addRow}
+              disabled={submitting}
+            >
+              {primaryCreateLabel}
+            </button>
+          )}
+
+          {confirmDel ? (
+            <>
+              <button
+                type="button"
+                className="btn-danger"
+                onClick={deleteRow}
+                disabled={submitting}
+              >
+                Xác nhận xóa?
+              </button>
+              <button type="button" onClick={() => setConfirmDel(false)}>
+                Hủy
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="btn-danger"
+              onClick={() => (isNewFail ? deleteRow() : setConfirmDel(true))}
+              disabled={submitting || !hasSelectedRow}
+            >
+              Xóa
+            </button>
+          )}
+
           <button type="button" onClick={clearForm} disabled={submitting}>
             Clear Form
           </button>
-          {errorRow.length > 0 && (
-            <button type="button" onClick={clearErrorCache} disabled={submitting}>
-              Clear Cache Lỗi ({errorRow.length})
-            </button>
-          )}
         </div>
       </div>
-    );
-  };
 
-  const renderErrorList = () => {
-    if (!errorRow || errorRow.length === 0) return null;
-
-    return (
-      <div id="error-cache-box">
-        <div>
-          <strong>Danh sách lỗi chưa đồng bộ ({errorRow.length})</strong>
-          <button type="button" onClick={clearErrorCache} disabled={submitting}>
-            Xóa tất cả
-          </button>
-        </div>
-        <ul>
-          {errorRow.map((errItem, idx) => {
-            const rowData = Array.isArray(errItem) ? errItem : errItem?.row || [];
-            const errId = Array.isArray(errItem) ? errItem[0] : (errItem?.id ?? rowData[0]);
-            const errAction = Array.isArray(errItem) ? "unknown" : (errItem?.action || "unknown");
-            const errTime = Array.isArray(errItem) ? "" : (errItem?.createdAt || "");
-
-            return (
-              <li
-                key={`${errId}-${idx}`}
-                onClick={() => findRow(rowData)}
-                title="Bấm để đưa dữ liệu dòng lỗi này lên Form"
-              >
-                <strong>ID:</strong> {errId} | <strong>Action:</strong> {errAction} |{" "}
-                <strong>Thời gian tạo:</strong> {errTime}
-              </li>
-            );
-          })}
-        </ul>
-      </div>
-    );
-  };
-
-  return (
-    <>
-      <style>{`
-        * {
-          box-sizing: border-box;
-        }
-        html,
-        body {
-          max-width: 100%;
-          overflow-x: hidden;
-        }
-        body {
-          font-family: -apple-system, BlinkMacSystemFont, "Roboto", Arial, Helvetica, sans-serif;
-          color: #1f2937;
-          background-color: #f8fafc;
-          margin: 0;
-          padding: 12px;
-        }
-        .top-bar {
-          display: flex;
-          flex-wrap: wrap;
-          align-items: center;
-          gap: 10px;
-          margin-bottom: 12px;
-        }
-        .simulate-toggle {
-          display: inline-flex;
-          align-items: center;
-          gap: 6px;
-          cursor: pointer;
-          font-size: 14px;
-          user-select: none;
-        }
-        #table-container {
-          width: 100%;
-          overflow-x: auto;
-          background-color: #ffffff;
-          border: 1px solid #e5e7eb;
-          border-radius: 10px;
-          padding: 12px;
-        }
-        .table-toolbar {
-          display: flex;
-          flex-wrap: wrap;
-          align-items: center;
-          justify-content: space-between;
-          gap: 8px;
-          margin-bottom: 12px;
-        }
-        .table-toolbar input {
-          max-width: 360px;
-          margin-bottom: 0;
-        }
-        .table-count {
-          font-size: 13px;
-          color: #6b7280;
-          font-weight: 500;
-        }
-        .pagination-bar {
-          display: flex;
-          justify-content: center;
-          align-items: center;
-          flex-wrap: wrap;
-          gap: 6px;
-          margin-top: 12px;
-        }
-        .pagination-bar span {
-          margin: 0 6px;
-          font-weight: 600;
-          font-size: 14px;
-        }
-        #myTable {
-          font-family: inherit;
-          border-collapse: collapse;
-          width: max-content;
-          min-width: 100%;
-          table-layout: auto;
-          height: auto;
-        }
-        #myTable td,
-        #myTable th {
-          border: 1px solid #e5e7eb;
-          padding: 9px 10px;
-          font-size: 14px;
-        }
-        #myTable tr {
-          cursor: pointer;
-          transition: background-color 0.15s ease;
-        }
-        #myTable tr:nth-child(even) {
-          background-color: #f9fafb;
-        }
-        #myTable tr:hover {
-          background-color: #ecfdf5;
-        }
-        #myTable tr.selected-row {
-          background-color: #d1fae5 !important;
-          font-weight: 500;
-        }
-        #myTable th {
-          padding-top: 11px;
-          padding-bottom: 11px;
-          text-align: left;
-          background-color: #04aa6d;
-          color: white;
-          white-space: nowrap;
-          width: 1%;
-        }
-        #myTable td {
-          max-width: 0;
-          vertical-align: top;
-        }
-        #myTable tr th:first-child,
-        #myTable tr td:first-child {
-          display: none;
-        }
-        .error-row {
-          color: #dc2626;
-          background-color: #fef2f2 !important;
-        }
-        .cell {
-          width: 100%;
-          height: 55px;
-          overflow-x: hidden;
-          overflow-y: auto;
-          word-break: break-word;
-          overflow-wrap: anywhere;
-        }
-        form#myForm {
-          width: 100%;
-          max-width: 100%;
-          margin-top: 18px;
-          padding: 16px;
-          border: 1px solid #e5e7eb;
-          border-radius: 12px;
-          background-color: #ffffff;
-          box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
-        }
-        form#myForm > div {
-          width: 100%;
-          max-width: 100%;
-          margin-bottom: 14px;
-        }
-        form#myForm > div:last-child {
-          margin-bottom: 0;
-        }
-        form#myForm label {
-          display: block;
-          font-weight: 600;
-          font-size: 14px;
-          color: #111827;
-          margin-bottom: 6px;
-        }
-        form#myForm div label:has(input[type="radio"]),
-        form#myForm div label:has(input[type="checkbox"]) {
-          display: inline-flex;
-          align-items: center;
-          gap: 7px;
-          font-weight: 400;
-          font-size: 14px;
-          margin-right: 10px;
-          margin-bottom: 6px;
-          cursor: pointer;
-          padding: 7px 12px;
-          border: 1px solid #d1d5db;
-          border-radius: 8px;
-          background-color: #ffffff;
-          transition: background-color 0.2s ease, border-color 0.2s ease;
-        }
-        form#myForm div label:has(input[type="radio"]):hover,
-        form#myForm div label:has(input[type="checkbox"]):hover {
-          border-color: #04aa6d;
-          background-color: #f0fdf4;
-        }
-        form#myForm div > div {
-          margin-top: 4px;
-        }
-        .crud-panel {
-          width: 100%;
-          max-width: 100%;
-          margin-top: 14px;
-          padding: 14px 16px;
-          border: 1px solid #e5e7eb;
-          border-radius: 12px;
-          background-color: #ffffff;
-          box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
-        }
-        .status-msg {
-          margin: 0 0 12px 0;
-          font-size: 14px;
-          line-height: 1.45;
-          padding: 8px 12px;
-          border-radius: 8px;
-          border: 1px solid transparent;
-        }
-        .status-success,
-        .status-info {
-          color: #065f46;
-          background-color: #ecfdf5;
-          border-color: #a7f3d0;
-        }
-        .status-error {
-          color: #991b1b;
-          background-color: #fef2f2;
-          border-color: #fecaca;
-        }
-        .crud-buttons {
-          display: flex;
-          flex-wrap: wrap;
-          gap: 6px;
-        }
-        input,
-        select,
-        textarea {
-          font-family: inherit;
-          font-size: 16px;
-          line-height: 1.4;
-          color: #111827;
-          background-color: #ffffff;
-          border: 1px solid #cbd5e1;
-          border-radius: 8px;
-          max-width: 100%;
-          transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
-        }
-        input:focus,
-        select:focus,
-        textarea:focus {
-          outline: none;
-          border-color: #04aa6d;
-          box-shadow: 0 0 0 3px rgba(4, 170, 109, 0.16);
-        }
-        input[type="text"],
-        input[type="number"],
-        input[type="date"],
-        input[type="datetime-local"],
-        input[type="tel"],
-        input[type="email"],
-        input[type="url"],
-        input[type="time"],
-        select {
-          display: block;
-          width: 100%;
-          min-width: 0;
-          height: 42px;
-          padding: 8px 12px;
-          margin-bottom: 6px;
-        }
-        input[type="date"],
-        input[type="datetime-local"],
-        input[type="time"] {
-          -webkit-appearance: none;
-          appearance: none;
-          text-align: left;
-        }
-        input[type="date"]::-webkit-date-and-time-value,
-        input[type="datetime-local"]::-webkit-date-and-time-value,
-        input[type="time"]::-webkit-date-and-time-value {
-          text-align: left;
-        }
-        input[readonly] {
-          background-color: #f3f4f6;
-          color: #6b7280;
-          cursor: not-allowed;
-        }
-        input[type="checkbox"],
-        input[type="radio"] {
-          width: 16px;
-          height: 16px;
-          margin: 0;
-          accent-color: #04aa6d;
-          cursor: pointer;
-          flex-shrink: 0;
-        }
-        textarea {
-          display: block;
-          width: 100%;
-          min-width: 0;
-          padding: 9px 12px;
-          min-height: 72px;
-          resize: vertical;
-        }
-        button {
-          font-family: inherit;
-          font-size: 14px;
-          font-weight: 600;
-          min-height: 40px;
-          margin: 0;
-          padding: 9px 14px;
-          border: 1px solid #cbd5e1;
-          border-radius: 8px;
-          background-color: #ffffff;
-          color: #1f2937;
-          cursor: pointer;
-          transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.1s ease;
-        }
-        button:hover:not(:disabled) {
-          background-color: #f1f5f9;
-          border-color: #94a3b8;
-        }
-        button:active:not(:disabled) {
-          transform: translateY(1px);
-        }
-        button:disabled {
-          opacity: 0.5;
-          cursor: not-allowed;
-        }
-        .crud-buttons button:first-of-type {
-          background-color: #04aa6d;
-          border-color: #04aa6d;
-          color: #ffffff;
-        }
-        .crud-buttons button:first-of-type:hover:not(:disabled) {
-          background-color: #038d5a;
-          border-color: #038d5a;
-        }
-        .crud-buttons button:nth-of-type(3) {
-          background-color: #dc2626;
-          border-color: #dc2626;
-          color: #ffffff;
-        }
-        .crud-buttons button:nth-of-type(3):hover:not(:disabled) {
-          background-color: #b91c1c;
-          border-color: #b91c1c;
-        }
-        #myForm div:first-child {
-          display: none;
-        }
-
-        /* Khối danh sách lỗi lưu cache */
-        #error-cache-box {
-          width: 100%;
-          margin-top: 14px;
-          padding: 14px 16px;
-          border: 1px solid #fecaca;
-          border-radius: 12px;
-          background-color: #fef2f2;
-        }
-        #error-cache-box > div:first-child {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 10px;
-          margin-bottom: 10px;
-          color: #991b1b;
-          font-size: 14px;
-        }
-        #error-cache-box > div:first-child button {
-          min-height: 34px;
-          padding: 6px 12px;
-          font-size: 13px;
-          background-color: #ffffff;
-          border-color: #fca5a5;
-          color: #b91c1c;
-        }
-        #error-cache-box > div:first-child button:hover:not(:disabled) {
-          background-color: #fee2e2;
-        }
-        #error-cache-box ul {
-          list-style: none;
-          margin: 0;
-          padding: 0;
-          display: flex;
-          flex-direction: column;
-          gap: 6px;
-        }
-        #error-cache-box li {
-          cursor: pointer;
-          padding: 8px 12px;
-          background-color: #ffffff;
-          border: 1px solid #fecaca;
-          border-radius: 8px;
-          color: #7f1d1d;
-          font-size: 13.5px;
-          transition: background-color 0.15s ease, border-color 0.15s ease;
-        }
-        #error-cache-box li:hover {
-          background-color: #fee2e2;
-          border-color: #f87171;
-        }
-
-        @media (max-width: 600px) {
-          body {
-            padding: 8px;
-          }
-          #table-container {
-            padding: 8px;
-          }
-          .table-toolbar input {
-            max-width: 100%;
-          }
-          form#myForm {
-            padding: 14px 12px;
-          }
-          .crud-panel {
-            padding: 12px;
-          }
-          .crud-buttons {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 8px;
-          }
-          .crud-buttons button {
-            width: 100%;
-            padding: 10px 8px;
-            font-size: 13.5px;
-          }
-        }
-      `}</style>
-
-      <div className="top-bar">
-        <button type="button" onClick={fetchData} disabled={loading || submitting}>
-          {loading ? "Đang tải..." : "Reload GAS Data"}
-        </button>
-        <label className="simulate-toggle">
-          <input
-            type="checkbox"
-            checked={simulateError}
-            onChange={(e) => setSimulateError(e.target.checked)}
-          />
-          <span>Giả lập lỗi gửi API (Test Error)</span>
-        </label>
-      </div>
-
-      {renderDynamicTable()}
-      {renderDynamicForm()}
-      {renderButtons()}
-      {renderErrorList()}
-    </>
+      <ErrorList
+        items={errorRow}
+        disabled={submitting}
+        onClear={clearErrors}
+        onPick={(e) => pickRow(e.row || e)}
+        onRetry={retryError}
+      />
+    </div>
   );
 }
+
+/* ====================== 8. CSS ====================== */
+const CSS = `
+/* --- Reset & Khung trang --- */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: #f8fafc;
+  color: #1f2937;
+  font-family: -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif;
+}
+
+.app {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 12px;
+}
+
+.box {
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  padding: 14px;
+  margin-top: 14px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+}
+
+/* --- Thanh công cụ & Tìm kiếm --- */
+.top,
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.toolbar {
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.toolbar input {
+  max-width: 340px;
+  margin-bottom: 0 !important;
+}
+
+.count {
+  font-size: 13px;
+  color: #6b7280;
+}
+
+/* --- Bảng dữ liệu --- */
+.wrap {
+  overflow-x: auto;
+  transition: opacity 0.2s;
+}
+
+.wrap.busy {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+th,
+td {
+  border: 1px solid #e5e7eb;
+  padding: 8px 10px;
+  font-size: 14px;
+  text-align: left;
+  vertical-align: top;
+}
+
+th {
+  background: #04aa6d;
+  color: #fff;
+  white-space: nowrap;
+}
+
+tbody tr {
+  cursor: pointer;
+}
+
+tbody tr:nth-child(even) {
+  background: #f9fafb;
+}
+
+tbody tr:hover {
+  background: #ecfdf5;
+}
+
+tbody tr:focus-visible {
+  outline: 2px solid #04aa6d;
+  outline-offset: -2px;
+}
+
+tr.selected {
+  background: #d1fae5 !important;
+  font-weight: 500;
+}
+
+tr.err {
+  color: #dc2626;
+  background: #fef2f2 !important;
+}
+
+.cell {
+  max-height: 55px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  min-width: 70px;
+}
+
+/* --- Phân trang --- */
+.pager {
+  display: flex;
+  gap: 6px;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+/* --- Form nhập liệu --- */
+label.f {
+  display: block;
+  font-weight: 600;
+  font-size: 14px;
+  margin-bottom: 5px;
+}
+
+.req {
+  color: #dc2626;
+}
+
+fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+legend {
+  font-weight: 600;
+  font-size: 14px;
+  padding: 0;
+  margin-bottom: 5px;
+}
+
+.field {
+  margin-bottom: 12px;
+}
+
+input,
+select,
+textarea {
+  font: inherit;
+  font-size: 16px;
+  color: #111827;
+  background: #fff;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  max-width: 100%;
+}
+
+input[type="text"],
+input[type="date"],
+input[type="number"],
+input[type="tel"],
+input[type="email"],
+input[type="url"],
+input[type="time"],
+input[type="datetime-local"],
+select,
+textarea {
+  width: 100%;
+  padding: 8px 12px;
+  display: block;
+  margin-bottom: 6px;
+}
+
+input[type="text"],
+select {
+  height: 42px;
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  outline: none;
+  border-color: #04aa6d;
+  box-shadow: 0 0 0 3px rgba(4, 170, 109, 0.16);
+}
+
+/* --- Thẻ chọn Radio / Checkbox --- */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 400;
+  font-size: 14px;
+  margin: 0 8px 6px 0;
+  padding: 6px 12px;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.chip input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: #04aa6d;
+}
+
+/* --- Nút bấm --- */
+button {
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  min-height: 40px;
+  padding: 8px 14px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #fff;
+  color: #1f2937;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  background: #f1f5f9;
+  border-color: #94a3b8;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn-primary {
+  background: #04aa6d;
+  border-color: #04aa6d;
+  color: #fff;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: #038d5a;
+  border-color: #038d5a;
+}
+
+.btn-danger {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #fff;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: #b91c1c;
+  border-color: #b91c1c;
+}
+
+.btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* --- Thông báo & Danh sách lỗi --- */
+.msg {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid;
+  font-size: 14px;
+}
+
+.msg-close {
+  min-height: 24px;
+  padding: 0 6px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.msg-close:hover:not(:disabled) {
+  background: rgba(0, 0, 0, 0.06);
+}
+
+.msg.success,
+.msg.info {
+  color: #065f46;
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+}
+
+.msg.error {
+  color: #991b1b;
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+
+.errbox {
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+
+.errbox ul {
+  margin: 0;
+  padding: 0;
+}
+
+.errbox li {
+  list-style: none;
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  margin-top: 6px;
+  background: #fff;
+  border: 1px solid #fecaca;
+  border-radius: 8px;
+  font-size: 13.5px;
+  color: #7f1d1d;
+}
+
+.errbox button {
+  min-height: 32px;
+  padding: 4px 10px;
+  font-size: 13px;
+}
+
+/* --- Responsive trên màn hình nhỏ --- */
+@media (max-width: 600px) {
+  .app {
+    padding: 8px;
+  }
+
+  .btns {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+}
+`;
