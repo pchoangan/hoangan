@@ -4,7 +4,6 @@ import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 /* ====================== 1. CẤU HÌNH & HẰNG SỐ ====================== */
 // Ưu tiên đọc URL từ biến toàn cục window (nếu có); nếu không thì dùng URL mặc định bên dưới.
 const GAS_API_URL =
-  (typeof window !== "undefined" && window.VITE_GAS_API_URL) ||
   "https://script.google.com/macros/s/AKfycbyiYjtiysvQGs6D7iCsi8uvZRqut99IdY_WNqQNRa4FPlzAUOnvOgJEMOdSiemkg9Zj/exec";
 
 const ROWS_PER_PAGE = 6;
@@ -409,7 +408,6 @@ export default function App() {
   // Khóa tức thì chống bấm đúp khi state chưa kịp re-render
   const busyRef = useRef(false);
   const formRef = useRef(null);
-  const prevFilteredLenRef = useRef(0);
 
   // Khôi phục hàng đợi lỗi từ localStorage khi khởi tạo
   const [errorRow, setErrorRow] = useState(() => {
@@ -452,9 +450,7 @@ export default function App() {
     try {
       const sep = GAS_API_URL.includes("?") ? "&" : "?";
       const json = await callGas(`${GAS_API_URL}${sep}t=${Date.now()}`);
-      if (json.status === "error") {
-        throw new Error(json.message || "Lỗi tải dữ liệu từ GAS");
-      }
+      assertSuccess(json);
 
       const h = Array.isArray(json.header) ? json.header : [];
       setHeaders(h);
@@ -505,14 +501,6 @@ export default function App() {
   useEffect(() => {
     setPage(1);
   }, [filter]);
-
-  // Khi có bản ghi mới được thêm vào (độ dài tăng lên), nhảy tới trang cuối chứa dòng mới
-  useEffect(() => {
-    if (filteredData.length > prevFilteredLenRef.current) {
-      setPage(totalPages);
-    }
-    prevFilteredLenRef.current = filteredData.length;
-  }, [filteredData.length, totalPages]);
 
   const safePage = Math.min(page, totalPages);
 
@@ -586,9 +574,8 @@ export default function App() {
 
     const row = formToRow(form);
     const recordId = String(row[ID_COL] ?? "");
-    const payloadData = Object.fromEntries(
-      headers.map((h, i) => [stripRequiredMark(h), row[i]])
-    );
+    // Giữ nguyên tên cột gốc (kể cả dấu "*") để khớp chính xác với tiêu đề trên Google Sheet
+    const payloadData = Object.fromEntries(headers.map((h, i) => [h, row[i]]));
 
     try {
       if (simulateError) {
@@ -650,9 +637,14 @@ export default function App() {
     const targetId = isNewFail ? currentId : `NEW_${Date.now()}`;
     const nextForm = { ...formData, [idKey]: targetId };
     const optimisticRow = formToRow(nextForm);
+    const nextCount = data.some((r) => String(r[ID_COL]) === targetId)
+      ? data.length
+      : data.length + 1;
 
     setFormData(nextForm);
     setData((p) => upsertRowById(p, targetId, optimisticRow));
+    setFilter("");
+    setPage(Math.max(1, Math.ceil(nextCount / ROWS_PER_PAGE)));
     sendData("create", nextForm);
   };
 
@@ -1029,14 +1021,35 @@ input[type="datetime-local"],
 select,
 textarea {
   width: 100%;
+  min-width: 0;
   padding: 8px 12px;
   display: block;
   margin-bottom: 6px;
 }
 
 input[type="text"],
+input[type="date"],
+input[type="time"],
+input[type="datetime-local"],
 select {
   height: 42px;
+}
+
+input[type="date"],
+input[type="time"],
+input[type="datetime-local"] {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+select {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: 36px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23475569' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 16px;
 }
 
 input:focus,
