@@ -2,7 +2,7 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 
 /* ====================== 1. CẤU HÌNH & HẰNG SỐ ====================== */
-// Ưu tiên đọc URL từ biến toàn cục window (nếu có); nếu không thì dùng URL mặc định bên dưới.
+
 const GAS_API_URL =
   "https://script.google.com/macros/s/AKfycbyiYjtiysvQGs6D7iCsi8uvZRqut99IdY_WNqQNRa4FPlzAUOnvOgJEMOdSiemkg9Zj/exec";
 
@@ -67,6 +67,50 @@ const parseOptions = (cfg) =>
     .map((s) => s.trim())
     .filter(Boolean);
 
+/**
+ * Phân tích chuỗi cấu hình kiểu trường nhập liệu của cột (từ mảng inputType của Sheet).
+ * Dùng chung cho cả Form nhập liệu, Panel lọc cột và logic lọc dữ liệu để tránh lặp code.
+ *
+ * @param {string} rawType - Chuỗi cấu hình cột, vd: "select:A,B", "radio:Nam,Nữ", "option:X,Y", "date", "textarea"...
+ * @param {string} [fallbackKind="text"] - Kiểu mặc định khi rawType rỗng (Form dùng "textarea", Lọc dùng "text").
+ * @returns {{
+ *   kind: string,       // Loại điều khiển chuẩn hóa: "select" | "radio" | "option" | "textarea" | "date" | ...
+ *   options: string[],  // Danh sách lựa chọn (chỉ có phần tử với nhóm select/radio/option)
+ *   isChoice: boolean   // true nếu thuộc nhóm có danh sách chọn sẵn (select, radio, option)
+ * }}
+ */
+const parseFieldMeta = (rawType, fallbackKind = "text") => {
+  const raw = String(rawType ?? "").trim();
+  if (!raw) {
+    return { kind: fallbackKind, options: [], isChoice: false };
+  }
+
+  const low = raw.toLowerCase();
+
+  // Nhóm cột có danh sách giá trị chọn sẵn (ngăn cách bởi dấu phẩy sau dấu ":")
+  for (const kind of ["select", "radio", "option"]) {
+    if (low.startsWith(`${kind}:`)) {
+      return {
+        kind,
+        options: parseOptions(raw),
+        isChoice: true,
+      };
+    }
+  }
+
+  // Ô nhập văn bản nhiều dòng
+  if (low === "textarea") {
+    return { kind: "textarea", options: [], isChoice: false };
+  }
+
+  // Các kiểu <input> tiêu chuẩn (text, date, number, tel, email, time, url, datetime-local)
+  return {
+    kind: VALID_INPUT_TYPES.includes(low) ? low : "text",
+    options: [],
+    isChoice: false,
+  };
+};
+
 // Đảm bảo mọi hàng đều có đủ số cột bằng số header (tránh lệch cột do Sheet cắt ô trống cuối hàng)
 const normalizeRows = (rows, colCount) =>
   rows
@@ -123,11 +167,15 @@ function assertSuccess(res, needId) {
 /* ====================== 4. COMPONENT: BẢNG DỮ LIỆU ====================== */
 function DataTable({
   headers,
+  inputType = [],
   rows,
   total,
   loading,
   filter,
   onFilter,
+  colFilters,
+  onColFilter,
+  onClearFilters,
   page,
   totalPages,
   onPage,
@@ -136,19 +184,107 @@ function DataTable({
   onPick,
   locked,
 }) {
+  // Mặc định thu gọn bảng lọc theo cột; chỉ mở rộng khi người dùng nhấn nút
+  const [filterOpen, setFilterOpen] = useState(false);
+
+  // Chỉ lấy danh sách các cột có inputType là select:, radio: hoặc option: để làm bộ lọc cột
+  const presetFilterCols = useMemo(
+    () =>
+      headers
+        .map((h, i) => {
+          if (i === ID_COL) return null;
+          const meta = parseFieldMeta(inputType[i]);
+          if (!meta.isChoice || meta.options.length === 0) return null;
+
+          return {
+            idx: i,
+            colName: stripRequiredMark(h),
+            options: meta.options,
+          };
+        })
+        .filter(Boolean),
+    [headers, inputType]
+  );
+
+  // Đếm số cột đang có điều kiện lọc để hiển thị huy hiệu ngay trên nút thu gọn
+  const activeColCount = useMemo(
+    () =>
+      presetFilterCols.filter(
+        ({ colName }) => String(colFilters?.[colName] || "").trim() !== ""
+      ).length,
+    [presetFilterCols, colFilters]
+  );
+  const hasAnyFilter = Boolean(filter.trim()) || activeColCount > 0;
+
   return (
     <div className="box" style={{ marginTop: 0 }}>
       <div className="toolbar">
-        <input
-          type="text"
-          placeholder="Tìm kiếm nhanh trong bảng..."
-          value={filter}
-          onChange={(e) => onFilter(e.target.value)}
-        />
+        <div className="search-bar">
+          <input
+            type="text"
+            placeholder="Tìm kiếm nhanh trong bảng..."
+            value={filter}
+            onChange={(e) => onFilter(e.target.value)}
+          />
+          {presetFilterCols.length > 0 && (
+            <button
+              type="button"
+              className={"btn-filter-toggle" + (filterOpen || activeColCount > 0 ? " active" : "")}
+              aria-expanded={filterOpen}
+              onClick={() => setFilterOpen((prev) => !prev)}
+            >
+              {filterOpen ? "Ẩn lọc cột" : "Lọc cột"}
+              {activeColCount > 0 && <span className="filter-badge">{activeColCount}</span>}
+            </button>
+          )}
+          {hasAnyFilter && (
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={onClearFilters}
+              title="Xóa toàn bộ từ khóa tìm kiếm và lọc cột"
+            >
+              Xóa lọc
+            </button>
+          )}
+        </div>
+
         <span className="count">
           {loading ? "Đang tải..." : `Hiển thị ${rows.length} / ${total} bản ghi`}
         </span>
       </div>
+
+      {/* Khu vực lọc cột: chỉ hiển thị duy nhất các cột có inputType là select, radio hoặc option */}
+      {filterOpen && presetFilterCols.length > 0 && (
+        <div className="col-filter-panel">
+          <div className="col-filter-grid">
+            {presetFilterCols.map(({ idx, colName, options }) => {
+              const currentFilterVal = colFilters[colName] ?? "";
+              const matchedPreset = options.find(
+                (opt) => opt.toLowerCase() === String(currentFilterVal).trim().toLowerCase()
+              );
+
+              return (
+                <div className="col-filter-item" key={idx}>
+                  <label htmlFor={`col-f-${idx}`}>{colName}</label>
+                  <select
+                    id={`col-f-${idx}`}
+                    value={matchedPreset ?? ""}
+                    onChange={(e) => onColFilter(colName, e.target.value)}
+                  >
+                    <option value="">-- Tất cả {colName} --</option>
+                    {options.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       <div className={"wrap" + (loading ? " busy" : "")}>
         <table>
@@ -228,7 +364,16 @@ function DataTable({
 }
 
 /* ====================== 5. COMPONENT: FORM ĐỘNG ====================== */
-function RecordForm({ headers, inputType, formData, onChange, formRef }) {
+function RecordForm({
+  headers,
+  inputType,
+  formData,
+  onChange,
+  formRef,
+  currentId,
+  onClear,
+  disabled,
+}) {
   if (headers.length === 0) return null;
 
   // Ô kiểu "option:" lưu nhiều lựa chọn cách nhau bởi dấu phẩy
@@ -245,19 +390,25 @@ function RecordForm({ headers, inputType, formData, onChange, formRef }) {
 
   return (
     <form ref={formRef} className="box" onSubmit={(e) => e.preventDefault()}>
+      <div className="form-header-id">
+        <span>
+          ID: <strong>{currentId || "New"}</strong>
+        </span>
+      </div>
+
       {headers.map((col, idx) => {
         if (idx === ID_COL) return null; // Ẩn cột ID hệ thống khỏi giao diện nhập liệu
 
         const required = isRequiredCol(col);
         const displayName = stripRequiredMark(col);
-        const raw = inputType[idx] ? String(inputType[idx]).trim() : "textarea";
-        const low = raw.toLowerCase();
+        // Nếu cột không khai báo inputType thì Form mặc định dùng "textarea"
+        const meta = parseFieldMeta(inputType[idx], "textarea");
         const val = formData[col] ?? "";
         const fid = `f-${idx}`;
-        const isRadio = low.startsWith("radio:");
+        const isRadio = meta.kind === "radio";
         let control;
 
-        if (low.startsWith("select:")) {
+        if (meta.kind === "select") {
           control = (
             <select
               id={fid}
@@ -266,7 +417,7 @@ function RecordForm({ headers, inputType, formData, onChange, formRef }) {
               onChange={(e) => onChange(col, e.target.value)}
             >
               <option value="">-- Chọn {displayName} --</option>
-              {parseOptions(raw).map((o) => (
+              {meta.options.map((o) => (
                 <option key={o} value={o}>
                   {o}
                 </option>
@@ -279,7 +430,7 @@ function RecordForm({ headers, inputType, formData, onChange, formRef }) {
               <legend>
                 {displayName} {required && <span className="req">*</span>}
               </legend>
-              {parseOptions(raw).map((o) => (
+              {meta.options.map((o) => (
                 <label key={o} className="chip">
                   <input
                     type="radio"
@@ -292,7 +443,7 @@ function RecordForm({ headers, inputType, formData, onChange, formRef }) {
               ))}
             </fieldset>
           );
-        } else if (low.startsWith("option:")) {
+        } else if (meta.kind === "option") {
           const selected = String(val)
             .split(",")
             .map((s) => s.trim());
@@ -307,7 +458,7 @@ function RecordForm({ headers, inputType, formData, onChange, formRef }) {
                 onChange={(e) => onChange(col, e.target.value)}
               />
               <div>
-                {parseOptions(raw).map((o) => (
+                {meta.options.map((o) => (
                   <label key={o} className="chip">
                     <input
                       type="checkbox"
@@ -320,7 +471,7 @@ function RecordForm({ headers, inputType, formData, onChange, formRef }) {
               </div>
             </>
           );
-        } else if (low === "textarea") {
+        } else if (meta.kind === "textarea") {
           control = (
             <textarea
               id={fid}
@@ -334,7 +485,7 @@ function RecordForm({ headers, inputType, formData, onChange, formRef }) {
           control = (
             <input
               id={fid}
-              type={VALID_INPUT_TYPES.includes(low) ? low : "text"}
+              type={meta.kind}
               value={val}
               required={required}
               onChange={(e) => onChange(col, e.target.value)}
@@ -353,6 +504,17 @@ function RecordForm({ headers, inputType, formData, onChange, formRef }) {
           </div>
         );
       })}
+
+      <div className="form-footer-clear">
+        <button
+          type="button"
+          className="link-clear"
+          onClick={onClear}
+          disabled={disabled}
+        >
+          [Clear Form]
+        </button>
+      </div>
     </form>
   );
 }
@@ -397,6 +559,7 @@ export default function App() {
   const [headers, setHeaders] = useState([]);
   const [inputType, setInputType] = useState([]);
   const [filter, setFilter] = useState("");
+  const [colFilters, setColFilters] = useState({});
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [formData, setFormData] = useState({});
@@ -486,31 +649,81 @@ export default function App() {
     setConfirmDel(false);
   }, [currentId]);
 
-  /* ---- Lọc (bỏ qua cột ID) & phân trang ---- */
+  /* ---- Lọc (tìm kiếm chung + lọc nâng cao theo cột) & phân trang ---- */
+  const handleFilterChange = useCallback((value) => {
+    setFilter(value);
+    setPage(1);
+  }, []);
+
+  const handleColFilter = useCallback((colName, value) => {
+    setColFilters((prev) => ({ ...prev, [colName]: value }));
+    setPage(1);
+  }, []);
+
+  const clearAllFilters = useCallback(() => {
+    setFilter((prev) => (prev ? "" : prev));
+    setColFilters((prev) => (Object.keys(prev).length > 0 ? {} : prev));
+    setPage(1);
+  }, []);
+
   const filteredData = useMemo(() => {
     const kw = filter.trim().toLowerCase();
-    if (!kw) return data;
-    return data.filter((r) =>
-      r.some((c, i) => i !== ID_COL && String(c ?? "").toLowerCase().includes(kw))
-    );
-  }, [data, filter]);
+    const activeEntries = Object.entries(colFilters)
+      .map(([col, val]) => [col, String(val || "").trim().toLowerCase()])
+      .filter(([, val]) => val.length > 0);
+
+    if (!kw && activeEntries.length === 0) return data;
+
+    return data.filter((r) => {
+      // 1. Khớp từ khóa tìm kiếm nhanh trên toàn bộ cột (trừ cột ID)
+      const matchGlobal =
+        !kw ||
+        r.some((c, i) => i !== ID_COL && String(c ?? "").toLowerCase().includes(kw));
+      if (!matchGlobal) return false;
+
+      // 2. Khớp đồng thời tất cả các cột đang nhập điều kiện lọc riêng
+      return activeEntries.every(([colName, colKw]) => {
+        const colIdx = headers.findIndex(
+          (h, i) => i !== ID_COL && stripRequiredMark(h) === colName
+        );
+        if (colIdx === -1) return true;
+
+        const rawCell = String(r[colIdx] ?? "").trim().toLowerCase();
+        const { kind } = parseFieldMeta(inputType[colIdx]);
+
+        // Cột nhiều giá trị (option:A,B,C): tách theo dấu phẩy và so khớp chính xác từng mục
+        if (kind === "option") {
+          return rawCell
+            .split(",")
+            .map((item) => item.trim())
+            .filter(Boolean)
+            .includes(colKw);
+        }
+
+        // Cột chọn đơn (select: / radio:): so khớp chính xác toàn bộ giá trị
+        if (kind === "select" || kind === "radio") {
+          return rawCell === colKw;
+        }
+
+        return rawCell.includes(colKw);
+      });
+    });
+  }, [data, headers, inputType, filter, colFilters]);
 
   const totalPages = Math.max(1, Math.ceil(filteredData.length / ROWS_PER_PAGE));
-
-  // Khi thay đổi từ khóa tìm kiếm, quay về trang 1 để xem kết quả khớp đầu tiên
-  useEffect(() => {
-    setPage(1);
-  }, [filter]);
-
   const safePage = Math.min(page, totalPages);
 
-  const pageRows = useMemo(() => {
-    // Trang cuối đủ ROWS_PER_PAGE dòng, phần dư nằm ở đầu giúp dòng mới nhất dễ quan sát
-    const end = Math.max(0, filteredData.length - (totalPages - safePage) * ROWS_PER_PAGE);
-    return filteredData.slice(Math.max(0, end - ROWS_PER_PAGE), end);
-  }, [filteredData, totalPages, safePage]);
+  useEffect(() => {
+    if (page !== safePage) setPage(safePage);
+  }, [page, safePage]);
 
-  /* ---- Chuyển đổi hàng (mảng) <-> form (object) ---- */
+  // Phân trang đồng nhất từ trang đầu tiên: trang 1 luôn chứa đầy đủ ROWS_PER_PAGE dòng đầu tiên
+  const pageRows = useMemo(() => {
+    const start = (safePage - 1) * ROWS_PER_PAGE;
+    return filteredData.slice(start, start + ROWS_PER_PAGE);
+  }, [filteredData, safePage]);
+
+  /* ---- Chuyển đổi qua lại giữa mảng dòng (Sheet) <-> object formData ---- */
   const rowToForm = useCallback(
     (row) =>
       Object.fromEntries(
@@ -643,7 +856,7 @@ export default function App() {
 
     setFormData(nextForm);
     setData((p) => upsertRowById(p, targetId, optimisticRow));
-    setFilter("");
+    clearAllFilters();
     setPage(Math.max(1, Math.ceil(nextCount / ROWS_PER_PAGE)));
     sendData("create", nextForm);
   };
@@ -729,11 +942,15 @@ export default function App() {
       <div style={{ marginTop: 12 }}>
         <DataTable
           headers={headers}
+          inputType={inputType}
           rows={pageRows}
           total={filteredData.length}
           loading={loading}
           filter={filter}
-          onFilter={setFilter}
+          onFilter={handleFilterChange}
+          colFilters={colFilters}
+          onColFilter={handleColFilter}
+          onClearFilters={clearAllFilters}
           page={safePage}
           totalPages={totalPages}
           onPage={setPage}
@@ -750,6 +967,9 @@ export default function App() {
         inputType={inputType}
         formData={formData}
         onChange={(c, v) => setFormData((p) => ({ ...p, [c]: v }))}
+        currentId={currentId}
+        onClear={clearForm}
+        disabled={submitting}
       />
 
       <div className="box" role="region" aria-label="Thao tác">
@@ -821,10 +1041,6 @@ export default function App() {
               </button>
             )
           )}
-
-          <button type="button" onClick={clearForm} disabled={submitting}>
-            Clear Form
-          </button>
         </div>
       </div>
 
@@ -884,9 +1100,91 @@ body {
   margin-bottom: 10px;
 }
 
-.toolbar input {
+.search-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  flex: 1 1 320px;
+}
+
+.search-bar input {
+  flex: 1 1 200px;
   max-width: 340px;
   margin-bottom: 0 !important;
+}
+
+.btn-filter-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn-filter-toggle.active {
+  background: #ecfdf5;
+  border-color: #04aa6d;
+  color: #065f46;
+}
+
+.filter-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #04aa6d;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: #6b7280;
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: #f1f5f9;
+  color: #111827;
+}
+
+/* --- Panel lọc theo từng cột (mở rộng) --- */
+.col-filter-panel {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 12px;
+  margin-bottom: 12px;
+}
+
+.col-filter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 10px;
+}
+
+.col-filter-item label {
+  display: block;
+  font-weight: 600;
+  font-size: 13px;
+  color: #374151;
+  margin-bottom: 4px;
+}
+
+.col-filter-item input,
+.col-filter-item select {
+  height: 36px;
+  font-size: 14px;
+  padding: 6px 10px;
+  margin-bottom: 0 !important;
+}
+
+.col-filter-item select {
+  padding-right: 30px;
+  background-position: right 8px center;
 }
 
 .count {
@@ -953,10 +1251,12 @@ tr.err {
 }
 
 .cell {
-  max-height: 55px;
-  overflow: auto;
+  width: 100%;
+  height: 55px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  word-break: break-word;
   overflow-wrap: anywhere;
-  min-width: 70px;
 }
 
 /* --- Phân trang --- */
@@ -970,6 +1270,44 @@ tr.err {
 }
 
 /* --- Form nhập liệu --- */
+.form-header-id {
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  font-size: 13px;
+  color: #475569;
+  margin-bottom: 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px dashed #e2e8f0;
+}
+
+.form-header-id strong {
+  color: #04aa6d;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.form-footer-clear {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+
+.link-clear {
+  min-height: auto;
+  padding: 2px 4px;
+  border: 0;
+  background: transparent;
+  color: #64748b;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.link-clear:hover:not(:disabled) {
+  background: transparent;
+  color: #dc2626;
+  text-decoration: underline;
+}
+
 label.f {
   display: block;
   font-weight: 600;
