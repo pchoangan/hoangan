@@ -58,10 +58,36 @@ const formatDateForSheet = (raw) => {
 
 // Lấy tọa độ GPS hiện tại và tạo liên kết Apple Maps (mở trực tiếp app Bản đồ trên iPhone)
 const getCurrentAppleMapLink = () =>
-  new Promise((resolve, reject) => {
+  new Promise(async (resolve, reject) => {
     if (typeof navigator === "undefined" || !navigator.geolocation) {
       reject(new Error("Trình duyệt không hỗ trợ định vị GPS."));
       return;
+    }
+
+    if (typeof window !== "undefined" && window.isSecureContext === false) {
+      reject(
+        new Error(
+          "Định vị GPS yêu cầu kết nối bảo mật HTTPS. Bạn có thể dán trực tiếp tọa độ (vd: 10.776889, 106.700806) vào ô bên trên."
+        )
+      );
+      return;
+    }
+
+    let inIframe = false;
+    try {
+      inIframe = typeof window !== "undefined" && window.self !== window.top;
+    } catch {
+      inIframe = true;
+    }
+
+    let permState = "";
+    try {
+      if (navigator.permissions?.query) {
+        const status = await navigator.permissions.query({ name: "geolocation" });
+        permState = status?.state || "";
+      }
+    } catch {
+      // Bỏ qua trên các trình duyệt (như Safari cũ) không hỗ trợ permissions.query('geolocation')
     }
 
     navigator.geolocation.getCurrentPosition(
@@ -75,7 +101,25 @@ const getCurrentAppleMapLink = () =>
       },
       (err) => {
         if (err.code === err.PERMISSION_DENIED) {
-          reject(new Error("Bạn đã từ chối quyền truy cập vị trí trên thiết bị."));
+          if (inIframe) {
+            reject(
+              new Error(
+                "Trình duyệt chặn GPS do ứng dụng đang chạy trong khung nhúng (Preview/iFrame). Hãy mở trang web ở tab riêng hoặc dán trực tiếp tọa độ (vd: 10.776889, 106.700806)."
+              )
+            );
+          } else if (permState === "denied") {
+            reject(
+              new Error(
+                "Trang web đang bị chặn quyền Vị trí trong cài đặt trình duyệt. Hãy bấm biểu tượng ổ khóa/AA trên thanh địa chỉ → Cài đặt trang web → Vị trí → Cho phép (và bật Dịch vụ định vị cho trình duyệt trong Cài đặt máy)."
+              )
+            );
+          } else {
+            reject(
+              new Error(
+                "Không thể xin quyền Vị trí (trình duyệt từ chối ngầm). Hãy kiểm tra Cài đặt máy → Quyền riêng tư → Dịch vụ định vị → bật cho trình duyệt, hoặc dán trực tiếp tọa độ (lat, lng)."
+              )
+            );
+          }
         } else if (err.code === err.TIMEOUT) {
           reject(new Error("Hết thời gian lấy vị trí GPS, hãy thử lại ở nơi thoáng hơn."));
         } else {
@@ -541,11 +585,17 @@ function RecordForm({
             <>
               <input
                 id={fid}
-                type="url"
-                placeholder="Nhấn nút bên dưới để lấy vị trí hiện tại..."
+                type="text"
+                placeholder="Nhấn lấy vị trí hoặc dán tọa độ (vd: 10.776889, 106.700806)..."
                 value={val}
                 required={required}
                 onChange={(e) => onChange(col, e.target.value)}
+                onBlur={(e) => {
+                  const normalized = parseMapHref(e.target.value);
+                  if (normalized && normalized !== e.target.value.trim()) {
+                    onChange(col, normalized);
+                  }
+                }}
               />
               <div className="loc-actions">
                 <button
@@ -567,6 +617,9 @@ function RecordForm({
                   </a>
                 )}
               </div>
+              <small className="loc-hint">
+                Mẹo: Nếu trình duyệt chặn GPS trong khung Preview, bạn có thể mở ở tab riêng hoặc dán cặp tọa độ <code>lat, lng</code> từ Google/Apple Maps để tự tạo link.
+              </small>
             </>
           );
         } else {
@@ -1517,6 +1570,21 @@ textarea:focus {
 
 .map-link:hover {
   color: #0369a1;
+}
+
+.loc-hint {
+  display: block;
+  margin-top: 5px;
+  font-size: 12px;
+  color: #6b7280;
+  line-height: 1.4;
+}
+
+.loc-hint code {
+  background: #f1f5f9;
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-size: 11.5px;
 }
 
 /* --- Thẻ chọn Radio / Checkbox --- */
