@@ -863,6 +863,7 @@ function OverviewMap({
   const [leafletReady, setLeafletReady] = useState(
     () => typeof window !== "undefined" && Boolean(window.L)
   );
+  const [mapReady, setMapReady] = useState(false);
   const [mapError, setMapError] = useState("");
 
   const mapContainerRef = useRef(null);
@@ -931,6 +932,8 @@ function OverviewMap({
     [headers, inputType]
   );
 
+  const canRenderMap = headers.length > 0 && locationColIndices.length > 0;
+
   // Trích xuất toàn bộ điểm có tọa độ hợp lệ từ tập dữ liệu đang chọn
   const mapPoints = useMemo(() => {
     if (locationColIndices.length === 0) return [];
@@ -969,9 +972,11 @@ function OverviewMap({
     return points;
   }, [rows, allRows, scope, locationColIndices, headers]);
 
-  // Khởi tạo đối tượng bản đồ Leaflet 1 lần khi thư viện sẵn sàng
+  // Khởi tạo đối tượng bản đồ Leaflet khi thư viện sẵn sàng VÀ khung bản đồ đã tồn tại trên DOM
   useEffect(() => {
-    if (!leafletReady || !mapContainerRef.current || mapInstanceRef.current) return;
+    if (!canRenderMap || !leafletReady || !mapContainerRef.current || mapInstanceRef.current) {
+      return;
+    }
     const L = window.L;
     if (!L) return;
 
@@ -989,6 +994,7 @@ function OverviewMap({
     const group = L.layerGroup().addTo(map);
     mapInstanceRef.current = map;
     layerGroupRef.current = group;
+    setMapReady(true);
 
     const timer = setTimeout(() => {
       map.invalidateSize();
@@ -999,8 +1005,9 @@ function OverviewMap({
       map.remove();
       mapInstanceRef.current = null;
       layerGroupRef.current = null;
+      setMapReady(false);
     };
-  }, [leafletReady]);
+  }, [canRenderMap, leafletReady]);
 
   // Hàm căn lại khung nhìn bao phủ toàn bộ các điểm hiện có
   const fitAllPoints = useCallback(() => {
@@ -1016,8 +1023,9 @@ function OverviewMap({
     }
   }, [mapPoints]);
 
-  // Vẽ lại các marker, nhãn & popup mỗi khi danh sách điểm hoặc dòng đang chọn thay đổi
+  // Vẽ lại các marker, nhãn & popup khi bản đồ sẵn sàng hoặc danh sách điểm / dòng chọn thay đổi
   useEffect(() => {
+    if (!mapReady) return;
     const map = mapInstanceRef.current;
     const group = layerGroupRef.current;
     const L = window.L;
@@ -1073,9 +1081,9 @@ function OverviewMap({
     });
 
     fitAllPoints();
-  }, [mapPoints, currentId, showPermanentLabels, fitAllPoints]);
+  }, [mapReady, mapPoints, currentId, showPermanentLabels, fitAllPoints]);
 
-  if (headers.length === 0 || locationColIndices.length === 0) return null;
+  if (!canRenderMap) return null;
 
   return (
     <div className="box" role="region" aria-label="Bản đồ tổng quan">
