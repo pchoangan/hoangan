@@ -373,7 +373,7 @@ function DataTable({
             className="map-links-group"
             title={mapLinks.coords}
             onClick={(e) => e.stopPropagation()}
-          >
+          > <p>
             <a
               href={mapLinks.appleUrl}
               target="_blank"
@@ -381,8 +381,8 @@ function DataTable({
               className="map-link"
             >
               🍎 Apple Maps
-            </a>
-            <span className="map-sep">|</span>
+            </a></p>
+            <p>
             <a
               href={mapLinks.googleUrl}
               target="_blank"
@@ -390,7 +390,7 @@ function DataTable({
               className="map-link"
             >
               🗺️ Google Maps
-            </a>
+            </a></p>
           </div>
         );
       }
