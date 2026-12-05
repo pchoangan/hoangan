@@ -1,7 +1,7 @@
 "use client";
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 
-/* ====================== 1. CẤU HÌNH & HẰNG SỐ  ====================== */
+/* ====================== 1. CẤU HÌNH & HẰNG SỐ ====================== */
 
 const GAS_API_URL =
   "https://script.google.com/macros/s/AKfycbyiYjtiysvQGs6D7iCsi8uvZRqut99IdY_WNqQNRa4FPlzAUOnvOgJEMOdSiemkg9Zj/exec";
@@ -171,7 +171,7 @@ const getCurrentCoords = async () => {
       maximumAge: 0,
     });
   }).catch(async (err) => {
-    if (err.code === 1) {
+    if (err.code === err.PERMISSION_DENIED) {
       let inIframe = false;
       try {
         inIframe = typeof window !== "undefined" && window.self !== window.top;
@@ -197,10 +197,10 @@ const getCurrentCoords = async () => {
       );
     }
 
-    if (err.code === 2) {
+    if (err.code === err.POSITION_UNAVAILABLE) {
       throw new Error("Không thể xác định vị trí GPS. Hãy bật GPS/Wi-Fi và thử lại.");
     }
-    if (err.code === 3) {
+    if (err.code === err.TIMEOUT) {
       throw new Error("Hết thời gian chờ tín hiệu GPS. Vui lòng thử lại ở nơi thoáng hơn.");
     }
     throw new Error("Lỗi khi lấy tọa độ GPS.");
@@ -579,7 +579,6 @@ function RecordForm({
 
   const mapLabelColName = headers[MAP_LABEL_COL];
   const currentPlaceLabel = mapLabelColName ? String(formData[mapLabelColName] ?? "").trim() : "";
-  const isBusy = disabled || Boolean(locatingCol);
 
   // Tính trực tiếp từ bản ghi đã lưu trong `data` để tránh lệch state cũ khi Reload, lưu xong hoặc đưa bản ghi lỗi lên form
   const isFieldDirty = (col) =>
@@ -589,6 +588,7 @@ function RecordForm({
 
   const renderFieldActions = (col, inline = false) => {
     if (!isFieldDirty(col)) return null;
+    const isBusy = disabled || Boolean(locatingCol);
 
     return (
       <span className={"field-quick-actions" + (inline ? " inline" : "")}>
@@ -671,13 +671,11 @@ function RecordForm({
         } else if (isRadio) {
           control = (
             <fieldset>
-              <legend>
-                <div className="legend-row">
-                  <span>
-                    {displayName} {required && <span className="req">*</span>}
-                  </span>
-                  {renderFieldActions(col, false)}
-                </div>
+              <legend className="legend-row">
+                <span>
+                  {displayName} {required && <span className="req">*</span>}
+                </span>
+                {renderFieldActions(col, false)}
               </legend>
               {meta.options.map((o) => (
                 <label key={o} className="chip">
@@ -759,7 +757,7 @@ function RecordForm({
                 <input
                   id={fid}
                   type="text"
-                  disabled={isBusy}
+                  disabled={disabled || Boolean(locatingCol)}
                   placeholder="Dán tọa độ (lat, lng), link bản đồ hoặc nhấn Lấy vị trí..."
                   value={val}
                   required={required}
@@ -772,7 +770,7 @@ function RecordForm({
                 <button
                   type="button"
                   className="btn-loc"
-                  disabled={isBusy}
+                  disabled={disabled || Boolean(locatingCol)}
                   onClick={() => onPickLocation(col)}
                 >
                   {isLocatingThis ? "Đang lấy GPS..." : "📍 Lấy vị trí hiện tại"}
@@ -781,7 +779,7 @@ function RecordForm({
                   <button
                     type="button"
                     className="btn-loc-clear"
-                    disabled={isBusy}
+                    disabled={disabled || Boolean(locatingCol)}
                     onClick={() => onChange(col, "")}
                   >
                     ✕ Xóa vị trí
@@ -846,7 +844,7 @@ function RecordForm({
           type="button"
           className="link-clear"
           onClick={onClear}
-          disabled={isBusy}
+          disabled={disabled}
         >
           [Clear Form]
         </button>
@@ -856,6 +854,9 @@ function RecordForm({
 }
 
 /* ====================== 5B. COMPONENT: BẢN ĐỒ TỔNG QUAN (LEAFLET + OSM) ====================== */
+const LEAFLET_CSS_URL = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";
+const LEAFLET_JS_URL = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
+
 const escapeHtml = (str) =>
   String(str ?? "")
     .replace(/&/g, "&amp;")
@@ -875,7 +876,9 @@ function OverviewMap({
 }) {
   const [scope, setScope] = useState("filtered"); // "filtered" | "all"
   const [showPermanentLabels, setShowPermanentLabels] = useState(true);
-  const [leafletLib, setLeafletLib] = useState(null);
+  const [leafletReady, setLeafletReady] = useState(
+    () => typeof window !== "undefined" && Boolean(window.L)
+  );
   const [mapReady, setMapReady] = useState(false);
   const [mapError, setMapError] = useState("");
 
@@ -892,29 +895,82 @@ function OverviewMap({
     lockedRef.current = locked;
   }, [onPick, locked]);
 
-  // Nạp module Leaflet chuẩn qua bundler (an toàn hơn script CDN ngoài không có SRI)
+  // Nạp động CSS & JS của Leaflet từ CDN (chỉ nạp 1 lần duy nhất)
   useEffect(() => {
     if (typeof window === "undefined") return;
     let cancelled = false;
 
-    import("leaflet")
-      .then((mod) => {
-        if (cancelled) return;
-        const resolved = mod?.default || mod;
-        if (!resolved || typeof resolved.map !== "function") {
-          setMapError("Không thể khởi tạo module Leaflet.");
-          return;
-        }
-        setLeafletLib(resolved);
-        setMapError("");
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setMapError("Không thể nạp gói Leaflet. Hãy kiểm tra cài đặt gói leaflet.");
-      });
+    if (window.L) {
+      setLeafletReady(true);
+      setMapError("");
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    if (!document.querySelector(`link[href="${LEAFLET_CSS_URL}"]`)) {
+      const link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = LEAFLET_CSS_URL;
+      document.head.appendChild(link);
+    }
+
+    const handleLoad = () => {
+      if (cancelled) return;
+      setLeafletReady(true);
+      setMapError("");
+    };
+
+    const handleError = () => {
+      if (cancelled) return;
+      setMapError("Không thể tải thư viện bản đồ Leaflet (kiểm tra kết nối mạng).");
+    };
+
+    const existingScript = document.querySelector(`script[src="${LEAFLET_JS_URL}"]`);
+    if (existingScript) {
+      if (window.L || existingScript.dataset.loaded === "true") {
+        handleLoad();
+        return () => {
+          cancelled = true;
+        };
+      }
+      if (existingScript.dataset.error === "true") {
+        handleError();
+        return () => {
+          cancelled = true;
+        };
+      }
+
+      existingScript.addEventListener("load", handleLoad);
+      existingScript.addEventListener("error", handleError);
+      return () => {
+        cancelled = true;
+        existingScript.removeEventListener("load", handleLoad);
+        existingScript.removeEventListener("error", handleError);
+      };
+    }
+
+    const script = document.createElement("script");
+    script.src = LEAFLET_JS_URL;
+    script.async = true;
+
+    const onScriptLoad = () => {
+      script.dataset.loaded = "true";
+      handleLoad();
+    };
+    const onScriptError = () => {
+      script.dataset.error = "true";
+      handleError();
+    };
+
+    script.addEventListener("load", onScriptLoad);
+    script.addEventListener("error", onScriptError);
+    document.body.appendChild(script);
 
     return () => {
       cancelled = true;
+      script.removeEventListener("load", onScriptLoad);
+      script.removeEventListener("error", onScriptError);
     };
   }, []);
 
@@ -971,13 +1027,14 @@ function OverviewMap({
     return points;
   }, [rows, allRows, scope, locationColIndices, headers]);
 
-  // Khởi tạo đối tượng bản đồ Leaflet khi module sẵn sàng VÀ khung bản đồ đã tồn tại trên DOM
+  // Khởi tạo đối tượng bản đồ Leaflet khi thư viện sẵn sàng VÀ khung bản đồ đã tồn tại trên DOM
   useEffect(() => {
-    if (!canRenderMap || !leafletLib || !mapContainerRef.current || mapInstanceRef.current) {
+    if (!canRenderMap || !leafletReady || !mapContainerRef.current || mapInstanceRef.current) {
       return;
     }
+    const L = window.L;
+    if (!L) return;
 
-    const L = leafletLib;
     const map = L.map(mapContainerRef.current, {
       center: [10.776889, 106.700806], // Mặc định TP.HCM khi chưa có điểm
       zoom: 12,
@@ -994,27 +1051,12 @@ function OverviewMap({
     layerGroupRef.current = group;
     setMapReady(true);
 
-    let disposed = false;
-    let rafId1 = 0;
-    let rafId2 = 0;
-
-    const syncLayout = () => {
-      if (disposed || !mapInstanceRef.current) return;
-      mapInstanceRef.current.invalidateSize();
-    };
-
-    rafId1 = requestAnimationFrame(() => {
-      rafId2 = requestAnimationFrame(syncLayout);
-    });
-
-    if (typeof document !== "undefined" && document.fonts?.ready) {
-      document.fonts.ready.then(syncLayout).catch(() => {});
-    }
+    const timer = setTimeout(() => {
+      map.invalidateSize();
+    }, 120);
 
     return () => {
-      disposed = true;
-      if (rafId1) cancelAnimationFrame(rafId1);
-      if (rafId2) cancelAnimationFrame(rafId2);
+      clearTimeout(timer);
       map.remove();
       mapInstanceRef.current = null;
       layerGroupRef.current = null;
@@ -1022,12 +1064,12 @@ function OverviewMap({
       prevPointsSignatureRef.current = "";
       setMapReady(false);
     };
-  }, [canRenderMap, leafletLib]);
+  }, [canRenderMap, leafletReady]);
 
   // Hàm căn lại khung nhìn bao phủ toàn bộ các điểm hiện có
   const fitAllPoints = useCallback(() => {
     const map = mapInstanceRef.current;
-    const L = leafletLib;
+    const L = window.L;
     if (!map || !L || mapPoints.length === 0) return;
 
     if (mapPoints.length === 1) {
@@ -1036,14 +1078,14 @@ function OverviewMap({
       const bounds = L.latLngBounds(mapPoints.map((p) => [p.lat, p.lng]));
       map.fitBounds(bounds, { padding: [42, 42], maxZoom: 16 });
     }
-  }, [mapPoints, leafletLib]);
+  }, [mapPoints]);
 
   // Vẽ lại các marker & popup khi bản đồ sẵn sàng hoặc danh sách điểm / chế độ nhãn thay đổi
   useEffect(() => {
     if (!mapReady) return;
     const map = mapInstanceRef.current;
     const group = layerGroupRef.current;
-    const L = leafletLib;
+    const L = window.L;
     if (!map || !group || !L) return;
 
     group.clearLayers();
@@ -1108,7 +1150,7 @@ function OverviewMap({
       fitAllPoints();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mapReady, leafletLib, mapPoints, showPermanentLabels, fitAllPoints]);
+  }, [mapReady, mapPoints, showPermanentLabels, fitAllPoints]);
 
   // Cập nhật riêng màu sắc, kích thước & nhãn tooltip của marker khi dòng đang chọn (currentId) đổi
   useEffect(() => {
@@ -1186,7 +1228,7 @@ function OverviewMap({
       ) : (
         <div className="osm-map-wrapper">
           <div ref={mapContainerRef} className="osm-map-canvas" />
-          {leafletLib && mapPoints.length === 0 && (
+          {leafletReady && mapPoints.length === 0 && (
             <div className="osm-empty-overlay">
               Chưa có bản ghi nào có tọa độ hợp lệ để hiển thị trên bản đồ.
             </div>
