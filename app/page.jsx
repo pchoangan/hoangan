@@ -727,9 +727,9 @@ function RecordForm({
                       rel="noopener noreferrer"
                       className="map-link"
                     >
-                      🍎 Apple Maps{currentPlaceLabel ? ` (${currentPlaceLabel})` : ""}
+                      🍎 Apple Maps
                     </a>
-                    <span className="map-sep">|</span>
+                    
                     <a
                       href={mapLinks.googleUrl}
                       target="_blank"
