@@ -267,6 +267,21 @@ const normalizeRows = (rows, colCount) =>
 
 const typeOf = (inputType, i) => String(inputType[i] || "").trim().toLowerCase();
 
+const isChoiceType = (t) =>
+  t.startsWith("select:") || t.startsWith("radio:") || t.startsWith("option:");
+
+// Chuẩn hóa giá trị hiển thị trên bảng cho từng loại cột (đặc biệt định dạng ngày về dd/MM/yyyy)
+const formatCellDisplay = (val, t) => {
+  const s = String(val ?? "");
+  if (!s) return "";
+  if (t === "date") {
+    const iso = formatDateForInput(s);
+    const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    return m ? `${m[3]}/${m[2]}/${m[1]}` : s;
+  }
+  return s;
+};
+
 // Hàm dùng chung: cập nhật dòng nếu đã có ID trong danh sách, hoặc thêm mới vào cuối
 const upsertRowById = (rows, targetId, nextRow) => {
   const exists = rows.some((r) => String(r[ID_COL]) === targetId);
@@ -373,7 +388,7 @@ function DataTable({
             className="map-links-group"
             title={mapLinks.coords}
             onClick={(e) => e.stopPropagation()}
-          > <p>
+          > 
             <a
               href={mapLinks.appleUrl}
               target="_blank"
@@ -381,8 +396,8 @@ function DataTable({
               className="map-link"
             >
               🍎 Apple Maps
-            </a></p>
-            <p>
+            </a>
+            <p></p>
             <a
               href={mapLinks.googleUrl}
               target="_blank"
@@ -390,7 +405,7 @@ function DataTable({
               className="map-link"
             >
               🗺️ Google Maps
-            </a></p>
+            </a>
           </div>
         );
       }
@@ -549,7 +564,7 @@ function RecordForm({
   headers,
   inputType,
   formData,
-  initialFormData,
+  savedRowMap,
   isEditingExisting,
   onChange,
   onQuickSave,
@@ -566,9 +581,11 @@ function RecordForm({
   const mapLabelColName = headers[MAP_LABEL_COL];
   const currentPlaceLabel = mapLabelColName ? String(formData[mapLabelColName] ?? "").trim() : "";
 
+  // Tính trực tiếp từ bản ghi đã lưu trong `data` để tránh lệch state cũ khi Reload, lưu xong hoặc đưa bản ghi lỗi lên form
   const isFieldDirty = (col) =>
     isEditingExisting &&
-    String(formData[col] ?? "") !== String(initialFormData?.[col] ?? "");
+    savedRowMap &&
+    String(formData[col] ?? "") !== String(savedRowMap[col] ?? "");
 
   const renderFieldActions = (col, inline = false) => {
     if (!isFieldDirty(col)) return null;
@@ -869,6 +886,8 @@ function OverviewMap({
   const mapContainerRef = useRef(null);
   const mapInstanceRef = useRef(null);
   const layerGroupRef = useRef(null);
+  const markerEntriesRef = useRef([]);
+  const prevPointsSignatureRef = useRef("");
   const onPickRef = useRef(onPick);
   const lockedRef = useRef(locked);
 
@@ -1005,6 +1024,8 @@ function OverviewMap({
       map.remove();
       mapInstanceRef.current = null;
       layerGroupRef.current = null;
+      markerEntriesRef.current = [];
+      prevPointsSignatureRef.current = "";
       setMapReady(false);
     };
   }, [canRenderMap, leafletReady]);
@@ -1023,7 +1044,7 @@ function OverviewMap({
     }
   }, [mapPoints]);
 
-  // Vẽ lại các marker, nhãn & popup khi bản đồ sẵn sàng hoặc danh sách điểm / dòng chọn thay đổi
+  // Vẽ lại các marker & popup khi bản đồ sẵn sàng hoặc danh sách điểm / chế độ nhãn thay đổi
   useEffect(() => {
     if (!mapReady) return;
     const map = mapInstanceRef.current;
@@ -1032,6 +1053,7 @@ function OverviewMap({
     if (!map || !group || !L) return;
 
     group.clearLayers();
+    const entries = [];
 
     mapPoints.forEach((pt) => {
       const isSelected = pt.id === currentId;
@@ -1078,10 +1100,43 @@ function OverviewMap({
       });
 
       marker.addTo(group);
+      entries.push({ id: pt.id, marker });
     });
 
-    fitAllPoints();
-  }, [mapReady, mapPoints, currentId, showPermanentLabels, fitAllPoints]);
+    markerEntriesRef.current = entries;
+
+    // Chỉ tự động căn lại khung nhìn khi tập điểm thực sự thay đổi (tránh nhảy khung nhìn khi chọn dòng/bật tắt nhãn)
+    const nextSignature = mapPoints
+      .map((p) => `${p.key}:${p.lat},${p.lng}:${p.label}`)
+      .join("|");
+    if (nextSignature !== prevPointsSignatureRef.current) {
+      prevPointsSignatureRef.current = nextSignature;
+      fitAllPoints();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mapReady, mapPoints, showPermanentLabels, fitAllPoints]);
+
+  // Cập nhật riêng màu sắc, kích thước & nhãn tooltip của marker khi dòng đang chọn (currentId) đổi
+  useEffect(() => {
+    if (!mapReady) return;
+
+    markerEntriesRef.current.forEach(({ id, marker }) => {
+      const isSelected = id === currentId;
+      marker.setRadius(isSelected ? 10 : 8);
+      marker.setStyle({
+        color: isSelected ? "#991b1b" : "#065f46",
+        weight: 2.5,
+        fillColor: isSelected ? "#ef4444" : "#04aa6d",
+        fillOpacity: 0.92,
+      });
+
+      const tooltip = marker.getTooltip();
+      const tooltipEl = tooltip?.getElement();
+      if (tooltipEl) {
+        tooltipEl.classList.toggle("selected", isSelected);
+      }
+    });
+  }, [mapReady, currentId]);
 
   if (!canRenderMap) return null;
 
@@ -1192,7 +1247,6 @@ export default function App() {
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [formData, setFormData] = useState({});
-  const [initialFormData, setInitialFormData] = useState({});
   const [submitting, setSubmitting] = useState(false);
   const [locatingCol, setLocatingCol] = useState("");
   const [confirmDel, setConfirmDel] = useState(false);
@@ -1234,6 +1288,48 @@ export default function App() {
     []
   );
 
+  // Chuyển một hàng dữ liệu từ Sheet (mảng theo header) -> object formData
+  const rowToForm = useCallback(
+    (row) => {
+      const safeRow = Array.isArray(row) ? row : [];
+      const obj = {};
+      headers.forEach((col, i) => {
+        const rawVal = safeRow[i] ?? "";
+        const t = typeOf(inputType, i);
+        if (t === "date") {
+          obj[col] = formatDateForInput(rawVal);
+        } else if (t === "location") {
+          const parsed = extractCoords(rawVal);
+          obj[col] = parsed ? parsed.coords : String(rawVal);
+        } else {
+          obj[col] = String(rawVal);
+        }
+      });
+      return obj;
+    },
+    [headers, inputType]
+  );
+
+  // Chuyển object formData -> mảng hàng chuẩn bị gửi lên GAS / lưu vào bảng
+  const formToRow = useCallback(
+    (form) =>
+      headers.map((col, i) => {
+        const rawVal = form?.[col] ?? "";
+        const t = typeOf(inputType, i);
+        if (t === "date") {
+          return formatDateForSheet(rawVal);
+        }
+        if (t === "location") {
+          const trimmed = String(rawVal).trim();
+          if (!trimmed) return "";
+          const parsed = extractCoords(trimmed);
+          return parsed ? parsed.coords : trimmed;
+        }
+        return String(rawVal);
+      }),
+    [headers, inputType]
+  );
+
   /* ---- Tải dữ liệu từ GAS (GET) ---- */
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -1266,119 +1362,95 @@ export default function App() {
   const idKey = headers[ID_COL];
   const currentId = String(formData[idKey] ?? "").trim();
   const isNewFail = currentId.startsWith("NEW_");
-  const hasSelectedRow = useMemo(
-    () => !!currentId && data.some((r) => String(r[ID_COL]) === currentId),
+  const selectedDataRow = useMemo(
+    () => (currentId ? data.find((r) => String(r[ID_COL]) === currentId) : undefined),
     [data, currentId]
   );
+  const hasSelectedRow = Boolean(selectedDataRow);
   const isEditingExisting = hasSelectedRow && !isNewFail;
 
-  useEffect(() => {
-    setConfirmDel(false);
-  }, [currentId]);
-
-  /* ---- Lọc & phân trang ---- */
-  const handleFilterChange = useCallback((value) => {
-    setFilter(value);
+  /* ---- Lọc & Phân trang dữ liệu ---- */
+  const handleFilterChange = useCallback((val) => {
+    setFilter(val);
     setPage(1);
   }, []);
 
-  const handleColFilter = useCallback((colName, value) => {
-    setColFilters((prev) => ({ ...prev, [colName]: value }));
+  const handleColFilter = useCallback((colName, val) => {
+    setColFilters((prev) => ({ ...prev, [colName]: val }));
     setPage(1);
   }, []);
 
   const clearAllFilters = useCallback(() => {
-    setFilter((prev) => (prev ? "" : prev));
-    setColFilters((prev) => (Object.keys(prev).length > 0 ? {} : prev));
+    setFilter("");
+    setColFilters({});
     setPage(1);
   }, []);
 
   const filteredData = useMemo(() => {
-    const kw = filter.trim().toLowerCase();
-    const activeEntries = Object.entries(colFilters)
-      .map(([col, val]) => [col, String(val || "").trim().toLowerCase()])
-      .filter(([, val]) => val.length > 0);
+    const q = filter.trim().toLowerCase();
+    const activeEntries = Object.entries(colFilters).filter(
+      ([, v]) => String(v ?? "").trim() !== ""
+    );
 
-    if (!kw && activeEntries.length === 0) return data;
+    if (!q && activeEntries.length === 0) return data;
 
-    return data.filter((r) => {
-      const matchGlobal =
-        !kw ||
-        r.some((c, i) => i !== ID_COL && String(c ?? "").toLowerCase().includes(kw));
-      if (!matchGlobal) return false;
-
-      return activeEntries.every(([colName, colKw]) => {
-        const colIdx = headers.findIndex(
-          (h, i) => i !== ID_COL && stripRequiredMark(h) === colName
-        );
-        if (colIdx === -1) return true;
-
-        const rawCell = String(r[colIdx] ?? "").trim().toLowerCase();
-        const { kind } = parseFieldMeta(inputType[colIdx]);
-
-        if (kind === "option") {
-          return rawCell
-            .split(",")
-            .map((item) => item.trim())
-            .filter(Boolean)
-            .includes(colKw);
+    return data.filter((row) => {
+      for (const [colName, filterVal] of activeEntries) {
+        const colIdx = headers.findIndex((h) => stripRequiredMark(h) === colName);
+        if (colIdx < 0) continue;
+        const cellText = formatCellDisplay(row[colIdx] ?? "", typeOf(inputType, colIdx))
+          .trim()
+          .toLowerCase();
+        const target = String(filterVal).trim().toLowerCase();
+        const t = typeOf(inputType, colIdx);
+        if (isChoiceType(t)) {
+          if (cellText !== target) return false;
+        } else if (!cellText.includes(target)) {
+          return false;
         }
+      }
 
-        if (kind === "select" || kind === "radio") {
-          return rawCell === colKw;
-        }
-
-        return rawCell.includes(colKw);
+      if (!q) return true;
+      return row.some((c, i) => {
+        if (i === ID_COL) return false;
+        return formatCellDisplay(c ?? "", typeOf(inputType, i)).toLowerCase().includes(q);
       });
     });
   }, [data, headers, inputType, filter, colFilters]);
-
-  const totalPages = Math.max(1, Math.ceil(filteredData.length / ROWS_PER_PAGE));
-  const safePage = Math.min(page, totalPages);
-
-  useEffect(() => {
-    if (page !== safePage) setPage(safePage);
-  }, [page, safePage]);
-
-  const pageRows = useMemo(() => {
-    const start = (safePage - 1) * ROWS_PER_PAGE;
-    return filteredData.slice(start, start + ROWS_PER_PAGE);
-  }, [filteredData, safePage]);
-
-  /* ---- Chuyển đổi qua lại giữa mảng dòng (Sheet) <-> object formData ---- */
-  const rowToForm = useCallback(
-    (row) =>
-      Object.fromEntries(
-        headers.map((h, i) => [
-          h,
-          typeOf(inputType, i) === "date"
-            ? formatDateForInput(row[i])
-            : (row[i] ?? ""),
-        ])
-      ),
-    [headers, inputType]
-  );
-
-  const formToRow = (form) =>
-    headers.map((h, i) =>
-      typeOf(inputType, i) === "date"
-        ? formatDateForSheet(form[h])
-        : (form[h] ?? "")
-    );
 
   const pickRow = useCallback(
     (row) => {
       const nextForm = rowToForm(row);
       setFormData(nextForm);
-      setInitialFormData(nextForm);
       setNotice({ text: "", type: "info" });
+
+      const pickedId = String(row?.[ID_COL] ?? "");
+      if (pickedId) {
+        const idx = filteredData.findIndex((r) => String(r?.[ID_COL] ?? "") === pickedId);
+        if (idx >= 0) {
+          setPage(Math.floor(idx / ROWS_PER_PAGE) + 1);
+        }
+      }
 
       if (typeof window !== "undefined" && window.innerWidth <= 768 && formRef.current) {
         formRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
       }
     },
-    [rowToForm]
+    [rowToForm, filteredData]
   );
+
+  // Ánh xạ dòng đã lưu trong `data` sang object theo tên cột để đối chiếu trực tiếp trạng thái chưa lưu
+  const savedRowForm = useMemo(
+    () => (selectedDataRow ? rowToForm(selectedDataRow) : null),
+    [selectedDataRow, rowToForm]
+  );
+
+  const totalPages = Math.max(1, Math.ceil(filteredData.length / ROWS_PER_PAGE));
+  const safePage = Math.min(Math.max(1, page), totalPages);
+  const pageRows = useMemo(() => {
+    const start = (safePage - 1) * ROWS_PER_PAGE;
+    return filteredData.slice(start, start + ROWS_PER_PAGE);
+  }, [filteredData, safePage]);
 
   // Lấy vị trí GPS hiện tại và điền chuẩn "lat, lng" để lưu lên Sheet
   const handlePickLocation = useCallback(
@@ -1458,9 +1530,6 @@ export default function App() {
       }
 
       setFormData((p) =>
-        String(p[idKey] ?? "") === recordId ? buildEmptyForm(headers) : p
-      );
-      setInitialFormData((p) =>
         String(p[idKey] ?? "") === recordId ? buildEmptyForm(headers) : p
       );
 
@@ -1553,9 +1622,7 @@ export default function App() {
     if (isNewFail) {
       setData((p) => p.filter((r) => String(r[ID_COL]) !== currentId));
       setErrorRow((p) => p.filter((e) => getErrId(e) !== currentId));
-      const empty = buildEmptyForm(headers);
-      setFormData(empty);
-      setInitialFormData(empty);
+      setFormData(buildEmptyForm(headers));
       return showNotice(`Đã xóa bản ghi tạm (${currentId}).`, "success");
     }
 
@@ -1564,9 +1631,7 @@ export default function App() {
   };
 
   const clearForm = () => {
-    const empty = buildEmptyForm(headers);
-    setFormData(empty);
-    setInitialFormData(empty);
+    setFormData(buildEmptyForm(headers));
     setConfirmDel(false);
     showNotice("Đã làm mới form.", "info");
   };
@@ -1638,7 +1703,7 @@ export default function App() {
         headers={headers}
         inputType={inputType}
         formData={formData}
-        initialFormData={initialFormData}
+        savedRowMap={savedRowForm}
         isEditingExisting={isEditingExisting}
         onChange={(c, v) => setFormData((p) => ({ ...p, [c]: v }))}
         onQuickSave={updateRow}
