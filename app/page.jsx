@@ -570,18 +570,31 @@ function RecordForm({
     isEditingExisting &&
     String(formData[col] ?? "") !== String(initialFormData?.[col] ?? "");
 
-  const renderQuickSaveBtn = (col, inline = false) => {
+  const renderFieldActions = (col, inline = false) => {
     if (!isFieldDirty(col)) return null;
+    const isBusy = disabled || Boolean(locatingCol);
+
     return (
-      <button
-        type="button"
-        className={"btn-quick-save" + (inline ? " inline" : "")}
-        disabled={disabled || Boolean(locatingCol)}
-        onClick={() => onQuickSave()}
-        title="Lưu thay đổi bản ghi ngay"
-      >
-        ✓ Lưu
-      </button>
+      <span className={"field-quick-actions" + (inline ? " inline" : "")}>
+        <button
+          type="button"
+          className={"btn-quick-save" + (inline ? " inline" : "")}
+          disabled={isBusy}
+          onClick={() => onQuickSave()}
+          title="Lưu thay đổi bản ghi ngay"
+        >
+          ✓ Lưu
+        </button>
+        <button
+          type="button"
+          className={"btn-quick-clear" + (inline ? " inline" : "")}
+          disabled={isBusy}
+          onClick={() => onChange(col, "")}
+          title={`Xóa nội dung trường ${stripRequiredMark(col)}`}
+        >
+          Clear
+        </button>
+      </span>
     );
   };
 
@@ -636,7 +649,7 @@ function RecordForm({
                   </option>
                 ))}
               </select>
-              {renderQuickSaveBtn(col, true)}
+              {renderFieldActions(col, true)}
             </div>
           );
         } else if (isRadio) {
@@ -646,7 +659,7 @@ function RecordForm({
                 <span>
                   {displayName} {required && <span className="req">*</span>}
                 </span>
-                {renderQuickSaveBtn(col, false)}
+                {renderFieldActions(col, false)}
               </legend>
               {meta.options.map((o) => (
                 <label key={o} className="chip">
@@ -735,7 +748,7 @@ function RecordForm({
                   onChange={(e) => onChange(col, e.target.value)}
                   onBlur={handleLocationBlur}
                 />
-                {renderQuickSaveBtn(col, true)}
+                {renderFieldActions(col, true)}
               </div>
               <div className="loc-actions">
                 <button
@@ -790,7 +803,7 @@ function RecordForm({
                 required={required}
                 onChange={(e) => onChange(col, e.target.value)}
               />
-              {renderQuickSaveBtn(col, true)}
+              {renderFieldActions(col, true)}
             </div>
           );
         }
@@ -802,7 +815,7 @@ function RecordForm({
                 <label className="f" htmlFor={fid}>
                   {displayName} {required && <span className="req">*</span>}
                 </label>
-                {!isSingleLineControl && renderQuickSaveBtn(col, false)}
+                {!isSingleLineControl && renderFieldActions(col, false)}
               </div>
             )}
             {control}
@@ -1686,6 +1699,7 @@ legend {
   justify-content: space-between;
   gap: 8px;
   width: 100%;
+  min-height: 22px;
   margin-bottom: 5px;
 }
 
@@ -1697,7 +1711,7 @@ legend {
 .field-inline-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   margin-bottom: 6px;
 }
 
@@ -1707,29 +1721,55 @@ legend {
   margin-bottom: 0 !important;
 }
 
-.btn-quick-save {
+.field-quick-actions {
   flex: 0 0 auto;
-  min-height: 30px;
-  padding: 4px 10px;
-  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.btn-quick-save,
+.btn-quick-clear {
+  flex: 0 0 auto;
+  min-height: 22px;
+  height: 22px;
+  line-height: 1;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.btn-quick-save {
   border: 1px solid #04aa6d;
   background: #04aa6d;
   color: #fff;
-  font-size: 13px;
-  font-weight: 600;
-  white-space: nowrap;
   box-shadow: 0 1px 2px rgba(4, 170, 109, 0.22);
 }
 
-.btn-quick-save.inline {
-  min-height: 42px;
-  padding: 0 12px;
-  border-radius: 8px;
+.btn-quick-clear {
+  border: 1px solid #fca5a5;
+  background: #fff;
+  color: #dc2626;
+}
+
+.btn-quick-save.inline,
+.btn-quick-clear.inline {
+  min-height: 24px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
 }
 
 .btn-quick-save:hover:not(:disabled) {
   background: #038d5a;
   border-color: #038d5a;
+}
+
+.btn-quick-clear:hover:not(:disabled) {
+  background: #fef2f2;
+  border-color: #f87171;
 }
 
 input,
