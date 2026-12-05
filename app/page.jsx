@@ -549,7 +549,11 @@ function RecordForm({
   headers,
   inputType,
   formData,
+  initialFormData,
+  isEditingExisting,
   onChange,
+  onQuickSave,
+  onNotice,
   formRef,
   currentId,
   onClear,
@@ -561,6 +565,25 @@ function RecordForm({
 
   const mapLabelColName = headers[MAP_LABEL_COL];
   const currentPlaceLabel = mapLabelColName ? String(formData[mapLabelColName] ?? "").trim() : "";
+
+  const isFieldDirty = (col) =>
+    isEditingExisting &&
+    String(formData[col] ?? "") !== String(initialFormData?.[col] ?? "");
+
+  const renderQuickSaveBtn = (col, inline = false) => {
+    if (!isFieldDirty(col)) return null;
+    return (
+      <button
+        type="button"
+        className={"btn-quick-save" + (inline ? " inline" : "")}
+        disabled={disabled || Boolean(locatingCol)}
+        onClick={() => onQuickSave()}
+        title="Lưu thay đổi bản ghi ngay"
+      >
+        ✓ Lưu
+      </button>
+    );
+  };
 
   const toggleOption = (col, opt, checked) => {
     const cur = String(formData[col] || "")
@@ -590,29 +613,40 @@ function RecordForm({
         const val = formData[col] ?? "";
         const fid = `f-${idx}`;
         const isRadio = meta.kind === "radio";
+        const dirty = isFieldDirty(col);
+        const isSingleLineControl =
+          meta.kind === "select" ||
+          meta.kind === "location" ||
+          (meta.kind !== "textarea" && meta.kind !== "option" && !isRadio);
         let control;
 
         if (meta.kind === "select") {
           control = (
-            <select
-              id={fid}
-              value={val}
-              required={required}
-              onChange={(e) => onChange(col, e.target.value)}
-            >
-              <option value="">-- Chọn {displayName} --</option>
-              {meta.options.map((o) => (
-                <option key={o} value={o}>
-                  {o}
-                </option>
-              ))}
-            </select>
+            <div className="field-inline-row">
+              <select
+                id={fid}
+                value={val}
+                required={required}
+                onChange={(e) => onChange(col, e.target.value)}
+              >
+                <option value="">-- Chọn {displayName} --</option>
+                {meta.options.map((o) => (
+                  <option key={o} value={o}>
+                    {o}
+                  </option>
+                ))}
+              </select>
+              {renderQuickSaveBtn(col, true)}
+            </div>
           );
         } else if (isRadio) {
           control = (
             <fieldset>
-              <legend>
-                {displayName} {required && <span className="req">*</span>}
+              <legend className="legend-row">
+                <span>
+                  {displayName} {required && <span className="req">*</span>}
+                </span>
+                {renderQuickSaveBtn(col, false)}
               </legend>
               {meta.options.map((o) => (
                 <label key={o} className="chip">
@@ -681,7 +715,7 @@ function RecordForm({
             if (parsed) {
               onChange(col, parsed.coords);
             } else {
-              showNotice(
+              onNotice?.(
                 `Giá trị "${trimmed}" không phải tọa độ hợp lệ (vd: 10.776889, 106.700806) hoặc link Apple/Google Maps.`,
                 "error"
               );
@@ -690,16 +724,19 @@ function RecordForm({
 
           control = (
             <>
-              <input
-                id={fid}
-                type="text"
-                disabled={disabled || Boolean(locatingCol)}
-                placeholder="Dán tọa độ (lat, lng), link bản đồ hoặc nhấn Lấy vị trí..."
-                value={val}
-                required={required}
-                onChange={(e) => onChange(col, e.target.value)}
-                onBlur={handleLocationBlur}
-              />
+              <div className="field-inline-row">
+                <input
+                  id={fid}
+                  type="text"
+                  disabled={disabled || Boolean(locatingCol)}
+                  placeholder="Dán tọa độ (lat, lng), link bản đồ hoặc nhấn Lấy vị trí..."
+                  value={val}
+                  required={required}
+                  onChange={(e) => onChange(col, e.target.value)}
+                  onBlur={handleLocationBlur}
+                />
+                {renderQuickSaveBtn(col, true)}
+              </div>
               <div className="loc-actions">
                 <button
                   type="button"
@@ -745,22 +782,28 @@ function RecordForm({
           );
         } else {
           control = (
-            <input
-              id={fid}
-              type={meta.kind}
-              value={val}
-              required={required}
-              onChange={(e) => onChange(col, e.target.value)}
-            />
+            <div className="field-inline-row">
+              <input
+                id={fid}
+                type={meta.kind}
+                value={val}
+                required={required}
+                onChange={(e) => onChange(col, e.target.value)}
+              />
+              {renderQuickSaveBtn(col, true)}
+            </div>
           );
         }
 
         return (
-          <div className="field" key={idx}>
+          <div className={"field" + (dirty ? " is-dirty" : "")} key={idx}>
             {!isRadio && (
-              <label className="f" htmlFor={fid}>
-                {displayName} {required && <span className="req">*</span>}
-              </label>
+              <div className="label-row">
+                <label className="f" htmlFor={fid}>
+                  {displayName} {required && <span className="req">*</span>}
+                </label>
+                {!isSingleLineControl && renderQuickSaveBtn(col, false)}
+              </div>
             )}
             {control}
           </div>
@@ -825,6 +868,7 @@ export default function App() {
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [formData, setFormData] = useState({});
+  const [initialFormData, setInitialFormData] = useState({});
   const [submitting, setSubmitting] = useState(false);
   const [locatingCol, setLocatingCol] = useState("");
   const [confirmDel, setConfirmDel] = useState(false);
@@ -1000,7 +1044,9 @@ export default function App() {
 
   const pickRow = useCallback(
     (row) => {
-      setFormData(rowToForm(row));
+      const nextForm = rowToForm(row);
+      setFormData(nextForm);
+      setInitialFormData(nextForm);
       setNotice({ text: "", type: "info" });
 
       if (typeof window !== "undefined" && window.innerWidth <= 768 && formRef.current) {
@@ -1090,6 +1136,9 @@ export default function App() {
       setFormData((p) =>
         String(p[idKey] ?? "") === recordId ? buildEmptyForm(headers) : p
       );
+      setInitialFormData((p) =>
+        String(p[idKey] ?? "") === recordId ? buildEmptyForm(headers) : p
+      );
 
       const label = { create: "tạo mới", update: "cập nhật", delete: "xóa" }[action];
       showNotice(`Đã ${label} bản ghi thành công (ID: ${realId}).`, "success");
@@ -1141,9 +1190,35 @@ export default function App() {
     if (!hasSelectedRow) {
       return showNotice("Không tìm thấy ID trùng khớp trong dữ liệu!", "error");
     }
-    if (!validateForm(formData)) return;
 
-    sendData("update", formData);
+    // Chuẩn hóa tự động các trường location trước khi lưu (phòng trường hợp bấm ✓ Lưu ngay mà chưa rời ô)
+    let normalizedForm = formData;
+    for (let i = 0; i < headers.length; i++) {
+      if (i === ID_COL) continue;
+      const col = headers[i];
+      if (parseFieldMeta(inputType[i]).kind === "location") {
+        const trimmed = String(normalizedForm[col] ?? "").trim();
+        if (trimmed) {
+          const parsed = extractCoords(trimmed);
+          if (!parsed) {
+            return showNotice(
+              `Giá trị "${trimmed}" ở cột "${stripRequiredMark(col)}" không phải tọa độ hoặc link bản đồ hợp lệ.`,
+              "error"
+            );
+          }
+          if (parsed.coords !== normalizedForm[col]) {
+            normalizedForm = { ...normalizedForm, [col]: parsed.coords };
+          }
+        }
+      }
+    }
+
+    if (normalizedForm !== formData) {
+      setFormData(normalizedForm);
+    }
+    if (!validateForm(normalizedForm)) return;
+
+    sendData("update", normalizedForm);
   };
 
   const deleteRow = () => {
@@ -1154,7 +1229,9 @@ export default function App() {
     if (isNewFail) {
       setData((p) => p.filter((r) => String(r[ID_COL]) !== currentId));
       setErrorRow((p) => p.filter((e) => getErrId(e) !== currentId));
-      setFormData(buildEmptyForm(headers));
+      const empty = buildEmptyForm(headers);
+      setFormData(empty);
+      setInitialFormData(empty);
       return showNotice(`Đã xóa bản ghi tạm (${currentId}).`, "success");
     }
 
@@ -1163,7 +1240,9 @@ export default function App() {
   };
 
   const clearForm = () => {
-    setFormData(buildEmptyForm(headers));
+    const empty = buildEmptyForm(headers);
+    setFormData(empty);
+    setInitialFormData(empty);
     setConfirmDel(false);
     showNotice("Đã làm mới form.", "info");
   };
@@ -1235,7 +1314,10 @@ export default function App() {
         headers={headers}
         inputType={inputType}
         formData={formData}
+        initialFormData={initialFormData}
+        isEditingExisting={isEditingExisting}
         onChange={(c, v) => setFormData((p) => ({ ...p, [c]: v }))}
+        onQuickSave={updateRow}
         onNotice={showNotice}
         currentId={currentId}
         onClear={clearForm}
@@ -1595,6 +1677,59 @@ legend {
 
 .field {
   margin-bottom: 12px;
+}
+
+.label-row,
+.legend-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  margin-bottom: 5px;
+}
+
+.label-row label.f,
+.legend-row {
+  margin-bottom: 0;
+}
+
+.field-inline-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.field-inline-row > input,
+.field-inline-row > select {
+  flex: 1 1 auto;
+  margin-bottom: 0 !important;
+}
+
+.btn-quick-save {
+  flex: 0 0 auto;
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid #04aa6d;
+  background: #04aa6d;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 1px 2px rgba(4, 170, 109, 0.22);
+}
+
+.btn-quick-save.inline {
+  min-height: 42px;
+  padding: 0 12px;
+  border-radius: 8px;
+}
+
+.btn-quick-save:hover:not(:disabled) {
+  background: #038d5a;
+  border-color: #038d5a;
 }
 
 input,
