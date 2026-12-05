@@ -1,7 +1,7 @@
 "use client";
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 
-/* ====================== 1. CẤU HÌNH & HẰNG SỐ ====================== */
+/* ====================== 1. CẤU HÌNH & HẰNG SỐ  ====================== */
 
 const GAS_API_URL =
   "https://script.google.com/macros/s/AKfycbyiYjtiysvQGs6D7iCsi8uvZRqut99IdY_WNqQNRa4FPlzAUOnvOgJEMOdSiemkg9Zj/exec";
