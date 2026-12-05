@@ -9,6 +9,7 @@ const GAS_API_URL =
 const ROWS_PER_PAGE = 6;
 const REQUEST_TIMEOUT_MS = 15000;
 const ID_COL = 0; // Cột ID luôn là cột đầu tiên; đổi chỉ số nếu cấu trúc Sheet thay đổi
+const MAP_LABEL_COL = 1; // Chỉ số cột dùng làm tên nhãn hiển thị trên Apple Maps (0 = ID, 1 = cột thứ 2 sau ID...)
 const ERROR_CACHE_KEY = "errorRowState";
 const SHOW_DEBUG = true; // Đặt false khi chạy thật để ẩn ô "Giả lập lỗi"
 const VALID_INPUT_TYPES = ["text", "date", "number", "tel", "email", "time", "url", "datetime-local"];
@@ -56,95 +57,140 @@ const formatDateForSheet = (raw) => {
   return m ? `${m[3]}/${m[2]}/${m[1]}` : s;
 };
 
-// Lấy tọa độ GPS hiện tại và tạo liên kết Apple Maps (mở trực tiếp app Bản đồ trên iPhone)
-const getCurrentAppleMapLink = () =>
-  new Promise(async (resolve, reject) => {
-    if (typeof navigator === "undefined" || !navigator.geolocation) {
-      reject(new Error("Trình duyệt không hỗ trợ định vị GPS."));
-      return;
-    }
+// Chuẩn hóa chuỗi tọa độ "lat, lng" từ cặp số hoặc chuỗi tọa độ/URL bản đồ hiện có
+const formatLatLng = (lat, lng) => {
+  const nLat = Number(lat);
+  const nLng = Number(lng);
+  if (!Number.isFinite(nLat) || !Number.isFinite(nLng)) return "";
+  if (Math.abs(nLat) > 90 || Math.abs(nLng) > 180) return "";
+  return `${Number(nLat.toFixed(6))}, ${Number(nLng.toFixed(6))}`;
+};
 
-    if (typeof window !== "undefined" && window.isSecureContext === false) {
-      reject(
-        new Error(
-          "Định vị GPS yêu cầu kết nối bảo mật HTTPS. Bạn có thể dán trực tiếp tọa độ (vd: 10.776889, 106.700806) vào ô bên trên."
-        )
-      );
-      return;
-    }
-
-    let inIframe = false;
-    try {
-      inIframe = typeof window !== "undefined" && window.self !== window.top;
-    } catch {
-      inIframe = true;
-    }
-
-    let permState = "";
-    try {
-      if (navigator.permissions?.query) {
-        const status = await navigator.permissions.query({ name: "geolocation" });
-        permState = status?.state || "";
-      }
-    } catch {
-      // Bỏ qua trên các trình duyệt (như Safari cũ) không hỗ trợ permissions.query('geolocation')
-    }
-
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const lat = Number(pos.coords.latitude.toFixed(6));
-        const lng = Number(pos.coords.longitude.toFixed(6));
-        const accuracy = Math.round(pos.coords.accuracy || 0);
-        // Định dạng chuẩn mở ứng dụng Apple Maps trên iOS kèm ghim tại tọa độ
-        const url = `https://maps.apple.com/?ll=${lat},${lng}&q=${encodeURIComponent(`${lat}, ${lng}`)}`;
-        resolve({ lat, lng, accuracy, url });
-      },
-      (err) => {
-        if (err.code === err.PERMISSION_DENIED) {
-          if (inIframe) {
-            reject(
-              new Error(
-                "Trình duyệt chặn GPS do ứng dụng đang chạy trong khung nhúng (Preview/iFrame). Hãy mở trang web ở tab riêng hoặc dán trực tiếp tọa độ (vd: 10.776889, 106.700806)."
-              )
-            );
-          } else if (permState === "denied") {
-            reject(
-              new Error(
-                "Trang web đang bị chặn quyền Vị trí trong cài đặt trình duyệt. Hãy bấm biểu tượng ổ khóa/AA trên thanh địa chỉ → Cài đặt trang web → Vị trí → Cho phép (và bật Dịch vụ định vị cho trình duyệt trong Cài đặt máy)."
-              )
-            );
-          } else {
-            reject(
-              new Error(
-                "Không thể xin quyền Vị trí (trình duyệt từ chối ngầm). Hãy kiểm tra Cài đặt máy → Quyền riêng tư → Dịch vụ định vị → bật cho trình duyệt, hoặc dán trực tiếp tọa độ (lat, lng)."
-              )
-            );
-          }
-        } else if (err.code === err.TIMEOUT) {
-          reject(new Error("Hết thời gian lấy vị trí GPS, hãy thử lại ở nơi thoáng hơn."));
-        } else {
-          reject(new Error("Không thể xác định vị trí hiện tại."));
-        }
-      },
-      { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
-    );
-  });
-
-// Nhận diện ô dữ liệu chứa link bản đồ (Apple Maps / Google Maps) hoặc cặp tọa độ "lat,lng"
-const parseMapHref = (raw) => {
+const extractCoords = (raw) => {
   const s = String(raw || "").trim();
   if (!s) return null;
 
-  if (/^https?:\/\/(www\.)?(maps\.apple\.com|google\.[a-z.]+\/maps|maps\.google\.[a-z.]+|goo\.gl\/maps|maps\.app\.goo\.gl)/i.test(s)) {
-    return s;
+  // 1. Dạng tọa độ thuần: "10.776889, 106.700806" hoặc "10.776889,106.700806"
+  const plain = s.match(/^(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)$/);
+  if (plain) {
+    const coords = formatLatLng(plain[1], plain[2]);
+    return coords ? { lat: Number(plain[1]), lng: Number(plain[2]), coords } : null;
   }
 
-  const coord = s.match(/^(-?\d{1,2}\.\d+),\s*(-?\d{1,3}\.\d+)$/);
-  if (coord) {
-    return `https://maps.apple.com/?ll=${coord[1]},${coord[2]}&q=${encodeURIComponent(`${coord[1]}, ${coord[2]}`)}`;
+  // 2. Chỉ phân tích URL khi chuỗi bắt đầu bằng http:// hoặc https:// để tránh ném lỗi URL không cần thiết
+  if (/^https?:\/\//i.test(s)) {
+    try {
+      const parsed = new URL(s);
+      const llParam = parsed.searchParams.get("ll") || parsed.searchParams.get("q") || parsed.searchParams.get("query");
+      if (llParam) {
+        const m = llParam.match(/(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)/);
+        if (m) {
+          const coords = formatLatLng(m[1], m[2]);
+          return coords ? { lat: Number(m[1]), lng: Number(m[2]), coords } : null;
+        }
+      }
+      const atMatch = parsed.pathname.match(/@(-?\d{1,2}(?:\.\d+)?),(-?\d{1,3}(?:\.\d+)?)/);
+      if (atMatch) {
+        const coords = formatLatLng(atMatch[1], atMatch[2]);
+        return coords ? { lat: Number(atMatch[1]), lng: Number(atMatch[2]), coords } : null;
+      }
+    } catch {
+      // URL không hợp lệ
+    }
   }
 
   return null;
+};
+
+// Tạo cặp liên kết Apple Maps & Google Maps từ tọa độ và tên địa điểm
+const buildMapLinks = (raw, placeLabel = "") => {
+  const parsedCoords = extractCoords(raw);
+  if (!parsedCoords) return null;
+
+  const { lat, lng, coords } = parsedCoords;
+  const label = String(placeLabel || "").trim() || coords;
+  const encodedLabel = encodeURIComponent(label);
+
+  return {
+    coords,
+    label,
+    appleUrl: `https://maps.apple.com/?ll=${lat},${lng}&q=${encodedLabel}`,
+    googleUrl: `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`,
+  };
+};
+
+// Tra cứu trạng thái quyền geolocation chỉ khi cần soạn thông báo lỗi chi tiết
+const queryGeolocationPermission = async () => {
+  try {
+    if (typeof navigator !== "undefined" && navigator.permissions?.query) {
+      const status = await navigator.permissions.query({ name: "geolocation" });
+      return status?.state || "";
+    }
+  } catch {
+    // Bỏ qua trên các trình duyệt (như Safari cũ) không hỗ trợ permissions.query('geolocation')
+  }
+  return "";
+};
+
+// Lấy tọa độ GPS hiện tại và trả về tọa độ sạch "lat, lng" (kèm thông tin sai số)
+const getCurrentCoords = async () => {
+  if (typeof navigator === "undefined" || !navigator.geolocation) {
+    throw new Error("Trình duyệt không hỗ trợ định vị GPS.");
+  }
+
+  if (typeof window !== "undefined" && window.isSecureContext === false) {
+    throw new Error("Định vị GPS yêu cầu kết nối bảo mật HTTPS.");
+  }
+
+  // Gọi getCurrentPosition ngay để không làm chậm luồng lấy vị trí ở trường hợp thành công
+  const pos = await new Promise((resolve, reject) => {
+    navigator.geolocation.getCurrentPosition(resolve, reject, {
+      enableHighAccuracy: true,
+      timeout: 12000,
+      maximumAge: 0,
+    });
+  }).catch(async (err) => {
+    if (err.code === err.PERMISSION_DENIED) {
+      let inIframe = false;
+      try {
+        inIframe = typeof window !== "undefined" && window.self !== window.top;
+      } catch {
+        inIframe = true;
+      }
+
+      // Chỉ tra cứu trạng thái quyền khi thực sự bị từ chối quyền
+      const permState = await queryGeolocationPermission();
+
+      if (inIframe) {
+        throw new Error(
+          "Trình duyệt chặn GPS do ứng dụng đang chạy trong khung nhúng (Preview/iFrame). Hãy mở trang web ở tab riêng để lấy GPS."
+        );
+      }
+      if (permState === "denied") {
+        throw new Error(
+          "Trang web đang bị chặn quyền Vị trí. Hãy bấm biểu tượng ổ khóa (hoặc AA) trên thanh địa chỉ → Cài đặt trang web → Vị trí → Cho phép, rồi thử lại."
+        );
+      }
+      throw new Error(
+        "Hệ điều hành hoặc trình duyệt đã từ chối quyền Vị trí. Hãy kiểm tra Cài đặt → Quyền riêng tư → Dịch vụ định vị → bật cho trình duyệt đang dùng."
+      );
+    }
+
+    if (err.code === err.POSITION_UNAVAILABLE) {
+      throw new Error("Không thể xác định vị trí GPS. Hãy bật GPS/Wi-Fi và thử lại.");
+    }
+    if (err.code === err.TIMEOUT) {
+      throw new Error("Hết thời gian chờ tín hiệu GPS. Vui lòng thử lại ở nơi thoáng hơn.");
+    }
+    throw new Error("Lỗi khi lấy tọa độ GPS.");
+  });
+
+  const lat = Number(pos.coords.latitude.toFixed(6));
+  const lng = Number(pos.coords.longitude.toFixed(6));
+  const accuracy = Math.round(pos.coords.accuracy || 0);
+  const coords = formatLatLng(lat, lng);
+
+  return { lat, lng, coords, accuracy };
 };
 
 // Lấy ID từ một mục lỗi (hỗ trợ cả cấu trúc cũ dạng mảng hoặc object lồng nhau)
@@ -290,26 +336,43 @@ function DataTable({
       ).length,
     [presetFilterCols, colFilters]
   );
-  const hasAnyFilter = Boolean(filter.trim()) || activeColCount > 0;
 
-  // Hiển thị liên kết bấm mở Apple Maps nếu ô thuộc cột location hoặc chứa URL bản đồ
-  const renderCellContent = (cellVal, colIdx) => {
-    const isLocCol = typeOf(inputType, colIdx) === "location";
-    const href = parseMapHref(cellVal);
+  const hasAnyFilter = filter.trim() !== "" || activeColCount > 0;
 
-    if (href || (isLocCol && String(cellVal || "").trim())) {
-      const targetUrl = href || String(cellVal).trim();
-      return (
-        <a
-          href={targetUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="map-link"
-          onClick={(e) => e.stopPropagation()}
-        >
-          📍 Mở bản đồ
-        </a>
-      );
+  // Hiển thị đồng thời cả Apple Maps & Google Maps chỉ cho cột có kiểu "location"
+  const renderCellContent = (cellVal, colIdx, row) => {
+    const { kind } = parseFieldMeta(inputType[colIdx]);
+    if (kind === "location") {
+      const placeLabel = String(row?.[MAP_LABEL_COL] ?? "").trim();
+      const mapLinks = buildMapLinks(cellVal, placeLabel);
+
+      if (mapLinks) {
+        return (
+          <div
+            className="map-links-group"
+            title={mapLinks.coords}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <a
+              href={mapLinks.appleUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="map-link"
+            >
+              🍎 Apple Maps
+            </a>
+            <span className="map-sep">|</span>
+            <a
+              href={mapLinks.googleUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="map-link"
+            >
+              🗺️ Google Maps
+            </a>
+          </div>
+        );
+      }
     }
 
     return cellVal;
@@ -427,7 +490,7 @@ function DataTable({
                     {row.map((c, i) =>
                       i === ID_COL ? null : (
                         <td key={i}>
-                          <div className="cell">{renderCellContent(c, i)}</div>
+                          <div className="cell">{renderCellContent(c, i, row)}</div>
                         </td>
                       )
                     )}
@@ -474,6 +537,9 @@ function RecordForm({
   onPickLocation,
 }) {
   if (headers.length === 0) return null;
+
+  const mapLabelColName = headers[MAP_LABEL_COL];
+  const currentPlaceLabel = mapLabelColName ? String(formData[mapLabelColName] ?? "").trim() : "";
 
   const toggleOption = (col, opt, checked) => {
     const cur = String(formData[col] || "")
@@ -580,22 +646,38 @@ function RecordForm({
           );
         } else if (meta.kind === "location") {
           const isLocatingThis = locatingCol === col;
-          const previewHref = parseMapHref(val);
+          const mapLinks = buildMapLinks(val, currentPlaceLabel);
+
+          // Chuẩn hóa tọa độ/link bản đồ khi rời ô; nếu không hợp lệ thì báo lỗi rõ ràng
+          const handleLocationBlur = (e) => {
+            const rawInput = e.target.value;
+            const trimmed = rawInput.trim();
+            if (!trimmed) {
+              if (rawInput !== "") onChange(col, "");
+              return;
+            }
+            const parsed = extractCoords(trimmed);
+            if (parsed) {
+              onChange(col, parsed.coords);
+            } else {
+              showNotice(
+                `Giá trị "${trimmed}" không phải tọa độ hợp lệ (vd: 10.776889, 106.700806) hoặc link Apple/Google Maps.`,
+                "error"
+              );
+            }
+          };
+
           control = (
             <>
               <input
                 id={fid}
                 type="text"
-                placeholder="Nhấn lấy vị trí hoặc dán tọa độ (vd: 10.776889, 106.700806)..."
+                disabled={disabled || Boolean(locatingCol)}
+                placeholder="Dán tọa độ (lat, lng), link bản đồ hoặc nhấn Lấy vị trí..."
                 value={val}
                 required={required}
                 onChange={(e) => onChange(col, e.target.value)}
-                onBlur={(e) => {
-                  const normalized = parseMapHref(e.target.value);
-                  if (normalized && normalized !== e.target.value.trim()) {
-                    onChange(col, normalized);
-                  }
-                }}
+                onBlur={handleLocationBlur}
               />
               <div className="loc-actions">
                 <button
@@ -606,20 +688,38 @@ function RecordForm({
                 >
                   {isLocatingThis ? "Đang lấy GPS..." : "📍 Lấy vị trí hiện tại"}
                 </button>
-                {previewHref && (
-                  <a
-                    href={previewHref}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="map-link"
+                {String(val).trim() !== "" && (
+                  <button
+                    type="button"
+                    className="btn-loc-clear"
+                    disabled={disabled || Boolean(locatingCol)}
+                    onClick={() => onChange(col, "")}
                   >
-                    Xem trên Apple Maps
-                  </a>
+                    ✕ Xóa vị trí
+                  </button>
+                )}
+                {mapLinks && (
+                  <div className="map-links-group" title={mapLinks.coords}>
+                    <a
+                      href={mapLinks.appleUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="map-link"
+                    >
+                      🍎 Apple Maps{currentPlaceLabel ? ` (${currentPlaceLabel})` : ""}
+                    </a>
+                    <span className="map-sep">|</span>
+                    <a
+                      href={mapLinks.googleUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="map-link"
+                    >
+                      🗺️ Google Maps
+                    </a>
+                  </div>
                 )}
               </div>
-              <small className="loc-hint">
-                Mẹo: Nếu trình duyệt chặn GPS trong khung Preview, bạn có thể mở ở tab riêng hoặc dán cặp tọa độ <code>lat, lng</code> từ Google/Apple Maps để tự tạo link.
-              </small>
             </>
           );
         } else {
@@ -889,18 +989,18 @@ export default function App() {
     [rowToForm]
   );
 
-  // Lấy vị trí GPS hiện tại và điền link Apple Maps vào cột tương ứng
+  // Lấy vị trí GPS hiện tại và điền chuẩn "lat, lng" để lưu lên Sheet
   const handlePickLocation = useCallback(
     async (colName) => {
       setLocatingCol(colName);
       showNotice("Đang xác định vị trí GPS hiện tại...", "info");
       try {
-        const { url, accuracy } = await getCurrentAppleMapLink();
-        setFormData((prev) => ({ ...prev, [colName]: url }));
+        const { coords, accuracy } = await getCurrentCoords();
+        setFormData((prev) => ({ ...prev, [colName]: coords }));
         showNotice(
           accuracy
-            ? `Đã lấy vị trí hiện tại (sai số ~${accuracy}m).`
-            : "Đã lấy vị trí hiện tại.",
+            ? `Đã lấy tọa độ ${coords} (sai số ~${accuracy}m).`
+            : `Đã lấy tọa độ ${coords}.`,
           "success"
         );
       } catch (err) {
@@ -1105,7 +1205,7 @@ export default function App() {
           errorIds={errorIds}
           currentId={currentId}
           onPick={pickRow}
-          locked={submitting}
+          locked={submitting || Boolean(locatingCol)}
         />
       </div>
 
@@ -1115,6 +1215,7 @@ export default function App() {
         inputType={inputType}
         formData={formData}
         onChange={(c, v) => setFormData((p) => ({ ...p, [c]: v }))}
+        onNotice={showNotice}
         currentId={currentId}
         onClear={clearForm}
         disabled={submitting}
@@ -1180,30 +1281,29 @@ export default function App() {
               </button>
             </>
           ) : (
-            !submitting &&
             hasSelectedRow && (
               <button
                 type="button"
                 className="btn-danger"
-                onClick={() => (isNewFail ? deleteRow() : setConfirmDel(true))}
+                onClick={() => setConfirmDel(true)}
+                disabled={submitting}
               >
-                Xóa
+                {isNewFail ? "Xóa bản ghi tạm" : "Xóa"}
               </button>
             )
           )}
-
-          <button type="button" onClick={clearForm} disabled={submitting}>
-            Clear Form
-          </button>
         </div>
       </div>
 
       <ErrorList
         items={errorRow}
-        disabled={submitting}
-        onClear={clearErrors}
-        onPick={(e) => pickRow(e.row || e)}
+        onPick={(e) => {
+          setFormData(rowToForm(e.row || e));
+          showNotice("Đã đưa bản ghi lỗi lên form.", "info");
+        }}
         onRetry={retryError}
+        onClear={clearErrors}
+        disabled={submitting}
       />
     </div>
   );
@@ -1420,7 +1520,7 @@ tr.err {
 /* --- Form nhập liệu --- */
 .form-header-id {
   display: flex;
-  justify-content: flex-end;
+  justify-content: flex-start;
   font-size: 13px;
   color: #6b7280;
   margin-bottom: 8px;
@@ -1538,6 +1638,12 @@ textarea:focus {
   box-shadow: 0 0 0 3px rgba(4, 170, 109, 0.16);
 }
 
+input[readonly] {
+  background: #f8fafc;
+  color: #475569;
+  cursor: default;
+}
+
 /* --- Nút lấy vị trí & liên kết Apple Maps --- */
 .loc-actions {
   display: flex;
@@ -1561,6 +1667,20 @@ textarea:focus {
   border-color: #60a5fa;
 }
 
+.btn-loc-clear {
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 13px;
+  background: #fff;
+  border-color: #fca5a5;
+  color: #dc2626;
+}
+
+.btn-loc-clear:hover:not(:disabled) {
+  background: #fef2f2;
+  border-color: #f87171;
+}
+
 .map-link {
   color: #0284c7;
   font-weight: 600;
@@ -1572,19 +1692,16 @@ textarea:focus {
   color: #0369a1;
 }
 
-.loc-hint {
-  display: block;
-  margin-top: 5px;
-  font-size: 12px;
-  color: #6b7280;
-  line-height: 1.4;
+.map-links-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
-.loc-hint code {
-  background: #f1f5f9;
-  padding: 1px 4px;
-  border-radius: 4px;
-  font-size: 11.5px;
+.map-sep {
+  color: #94a3b8;
+  font-size: 12px;
 }
 
 /* --- Thẻ chọn Radio / Checkbox --- */
