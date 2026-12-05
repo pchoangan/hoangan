@@ -171,7 +171,7 @@ const getCurrentCoords = async () => {
       maximumAge: 0,
     });
   }).catch(async (err) => {
-    if (err.code === err.PERMISSION_DENIED) {
+    if (err.code === 1) {
       let inIframe = false;
       try {
         inIframe = typeof window !== "undefined" && window.self !== window.top;
@@ -197,10 +197,10 @@ const getCurrentCoords = async () => {
       );
     }
 
-    if (err.code === err.POSITION_UNAVAILABLE) {
+    if (err.code === 2) {
       throw new Error("Không thể xác định vị trí GPS. Hãy bật GPS/Wi-Fi và thử lại.");
     }
-    if (err.code === err.TIMEOUT) {
+    if (err.code === 3) {
       throw new Error("Hết thời gian chờ tín hiệu GPS. Vui lòng thử lại ở nơi thoáng hơn.");
     }
     throw new Error("Lỗi khi lấy tọa độ GPS.");
@@ -259,22 +259,21 @@ const parseFieldMeta = (rawType, fallbackKind = "text") => {
   };
 };
 
+// Helper mỏng dùng chung theo mảng inputType và chỉ số cột i để đồng nhất mọi nơi
+const fieldMetaAt = (inputType, index, fallbackKind = "text") =>
+  parseFieldMeta(Array.isArray(inputType) ? inputType[index] : undefined, fallbackKind);
+
 // Đảm bảo mọi hàng đều có đủ số cột bằng số header (tránh lệch cột do Sheet cắt ô trống cuối hàng)
 const normalizeRows = (rows, colCount) =>
   rows
     .filter(Array.isArray)
     .map((r) => Array.from({ length: colCount }, (_, i) => r[i] ?? ""));
 
-const typeOf = (inputType, i) => String(inputType[i] || "").trim().toLowerCase();
-
-const isChoiceType = (t) =>
-  t.startsWith("select:") || t.startsWith("radio:") || t.startsWith("option:");
-
 // Chuẩn hóa giá trị hiển thị trên bảng cho từng loại cột (đặc biệt định dạng ngày về dd/MM/yyyy)
-const formatCellDisplay = (val, t) => {
+const formatCellDisplay = (val, kind) => {
   const s = String(val ?? "");
   if (!s) return "";
-  if (t === "date") {
+  if (kind === "date") {
     const iso = formatDateForInput(s);
     const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
     return m ? `${m[3]}/${m[2]}/${m[1]}` : s;
@@ -352,7 +351,7 @@ function DataTable({
       headers
         .map((h, i) => {
           if (i === ID_COL) return null;
-          const meta = parseFieldMeta(inputType[i]);
+          const meta = fieldMetaAt(inputType, i);
           if (!meta.isChoice || meta.options.length === 0) return null;
 
           return {
@@ -377,7 +376,7 @@ function DataTable({
 
   // Hiển thị đồng thời cả Apple Maps & Google Maps chỉ cho cột có kiểu "location"
   const renderCellContent = (cellVal, colIdx, row) => {
-    const { kind } = parseFieldMeta(inputType[colIdx]);
+    const { kind } = fieldMetaAt(inputType, colIdx);
     if (kind === "location") {
       const placeLabel = String(row?.[MAP_LABEL_COL] ?? "").trim();
       const mapLinks = buildMapLinks(cellVal, placeLabel);
@@ -580,6 +579,7 @@ function RecordForm({
 
   const mapLabelColName = headers[MAP_LABEL_COL];
   const currentPlaceLabel = mapLabelColName ? String(formData[mapLabelColName] ?? "").trim() : "";
+  const isBusy = disabled || Boolean(locatingCol);
 
   // Tính trực tiếp từ bản ghi đã lưu trong `data` để tránh lệch state cũ khi Reload, lưu xong hoặc đưa bản ghi lỗi lên form
   const isFieldDirty = (col) =>
@@ -589,7 +589,6 @@ function RecordForm({
 
   const renderFieldActions = (col, inline = false) => {
     if (!isFieldDirty(col)) return null;
-    const isBusy = disabled || Boolean(locatingCol);
 
     return (
       <span className={"field-quick-actions" + (inline ? " inline" : "")}>
@@ -639,7 +638,7 @@ function RecordForm({
 
         const required = isRequiredCol(col);
         const displayName = stripRequiredMark(col);
-        const meta = parseFieldMeta(inputType[idx], "textarea");
+        const meta = fieldMetaAt(inputType, idx, "textarea");
         const val = formData[col] ?? "";
         const fid = `f-${idx}`;
         const isRadio = meta.kind === "radio";
@@ -672,11 +671,13 @@ function RecordForm({
         } else if (isRadio) {
           control = (
             <fieldset>
-              <legend className="legend-row">
-                <span>
-                  {displayName} {required && <span className="req">*</span>}
-                </span>
-                {renderFieldActions(col, false)}
+              <legend>
+                <div className="legend-row">
+                  <span>
+                    {displayName} {required && <span className="req">*</span>}
+                  </span>
+                  {renderFieldActions(col, false)}
+                </div>
               </legend>
               {meta.options.map((o) => (
                 <label key={o} className="chip">
@@ -758,7 +759,7 @@ function RecordForm({
                 <input
                   id={fid}
                   type="text"
-                  disabled={disabled || Boolean(locatingCol)}
+                  disabled={isBusy}
                   placeholder="Dán tọa độ (lat, lng), link bản đồ hoặc nhấn Lấy vị trí..."
                   value={val}
                   required={required}
@@ -771,7 +772,7 @@ function RecordForm({
                 <button
                   type="button"
                   className="btn-loc"
-                  disabled={disabled || Boolean(locatingCol)}
+                  disabled={isBusy}
                   onClick={() => onPickLocation(col)}
                 >
                   {isLocatingThis ? "Đang lấy GPS..." : "📍 Lấy vị trí hiện tại"}
@@ -780,7 +781,7 @@ function RecordForm({
                   <button
                     type="button"
                     className="btn-loc-clear"
-                    disabled={disabled || Boolean(locatingCol)}
+                    disabled={isBusy}
                     onClick={() => onChange(col, "")}
                   >
                     ✕ Xóa vị trí
@@ -845,7 +846,7 @@ function RecordForm({
           type="button"
           className="link-clear"
           onClick={onClear}
-          disabled={disabled}
+          disabled={isBusy}
         >
           [Clear Form]
         </button>
@@ -855,9 +856,6 @@ function RecordForm({
 }
 
 /* ====================== 5B. COMPONENT: BẢN ĐỒ TỔNG QUAN (LEAFLET + OSM) ====================== */
-const LEAFLET_CSS_URL = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";
-const LEAFLET_JS_URL = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
-
 const escapeHtml = (str) =>
   String(str ?? "")
     .replace(/&/g, "&amp;")
@@ -877,9 +875,7 @@ function OverviewMap({
 }) {
   const [scope, setScope] = useState("filtered"); // "filtered" | "all"
   const [showPermanentLabels, setShowPermanentLabels] = useState(true);
-  const [leafletReady, setLeafletReady] = useState(
-    () => typeof window !== "undefined" && Boolean(window.L)
-  );
+  const [leafletLib, setLeafletLib] = useState(null);
   const [mapReady, setMapReady] = useState(false);
   const [mapError, setMapError] = useState("");
 
@@ -896,45 +892,29 @@ function OverviewMap({
     lockedRef.current = locked;
   }, [onPick, locked]);
 
-  // Nạp động CSS & JS của Leaflet từ CDN (chỉ nạp 1 lần duy nhất)
+  // Nạp module Leaflet chuẩn qua bundler (an toàn hơn script CDN ngoài không có SRI)
   useEffect(() => {
     if (typeof window === "undefined") return;
-    if (window.L) {
-      setLeafletReady(true);
-      return;
-    }
+    let cancelled = false;
 
-    if (!document.querySelector(`link[href="${LEAFLET_CSS_URL}"]`)) {
-      const link = document.createElement("link");
-      link.rel = "stylesheet";
-      link.href = LEAFLET_CSS_URL;
-      document.head.appendChild(link);
-    }
-
-    const existingScript = document.querySelector(`script[src="${LEAFLET_JS_URL}"]`);
-    const handleLoad = () => setLeafletReady(true);
-    const handleError = () =>
-      setMapError("Không thể tải thư viện bản đồ Leaflet (kiểm tra kết nối mạng).");
-
-    if (existingScript) {
-      existingScript.addEventListener("load", handleLoad);
-      existingScript.addEventListener("error", handleError);
-      return () => {
-        existingScript.removeEventListener("load", handleLoad);
-        existingScript.removeEventListener("error", handleError);
-      };
-    }
-
-    const script = document.createElement("script");
-    script.src = LEAFLET_JS_URL;
-    script.async = true;
-    script.addEventListener("load", handleLoad);
-    script.addEventListener("error", handleError);
-    document.body.appendChild(script);
+    import("leaflet")
+      .then((mod) => {
+        if (cancelled) return;
+        const resolved = mod?.default || mod;
+        if (!resolved || typeof resolved.map !== "function") {
+          setMapError("Không thể khởi tạo module Leaflet.");
+          return;
+        }
+        setLeafletLib(resolved);
+        setMapError("");
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setMapError("Không thể nạp gói Leaflet. Hãy kiểm tra cài đặt gói leaflet.");
+      });
 
     return () => {
-      script.removeEventListener("load", handleLoad);
-      script.removeEventListener("error", handleError);
+      cancelled = true;
     };
   }, []);
 
@@ -943,7 +923,7 @@ function OverviewMap({
     () =>
       headers
         .map((_, idx) =>
-          idx !== ID_COL && parseFieldMeta(inputType[idx]).kind === "location"
+          idx !== ID_COL && fieldMetaAt(inputType, idx).kind === "location"
             ? idx
             : -1
         )
@@ -991,14 +971,13 @@ function OverviewMap({
     return points;
   }, [rows, allRows, scope, locationColIndices, headers]);
 
-  // Khởi tạo đối tượng bản đồ Leaflet khi thư viện sẵn sàng VÀ khung bản đồ đã tồn tại trên DOM
+  // Khởi tạo đối tượng bản đồ Leaflet khi module sẵn sàng VÀ khung bản đồ đã tồn tại trên DOM
   useEffect(() => {
-    if (!canRenderMap || !leafletReady || !mapContainerRef.current || mapInstanceRef.current) {
+    if (!canRenderMap || !leafletLib || !mapContainerRef.current || mapInstanceRef.current) {
       return;
     }
-    const L = window.L;
-    if (!L) return;
 
+    const L = leafletLib;
     const map = L.map(mapContainerRef.current, {
       center: [10.776889, 106.700806], // Mặc định TP.HCM khi chưa có điểm
       zoom: 12,
@@ -1015,12 +994,27 @@ function OverviewMap({
     layerGroupRef.current = group;
     setMapReady(true);
 
-    const timer = setTimeout(() => {
-      map.invalidateSize();
-    }, 120);
+    let disposed = false;
+    let rafId1 = 0;
+    let rafId2 = 0;
+
+    const syncLayout = () => {
+      if (disposed || !mapInstanceRef.current) return;
+      mapInstanceRef.current.invalidateSize();
+    };
+
+    rafId1 = requestAnimationFrame(() => {
+      rafId2 = requestAnimationFrame(syncLayout);
+    });
+
+    if (typeof document !== "undefined" && document.fonts?.ready) {
+      document.fonts.ready.then(syncLayout).catch(() => {});
+    }
 
     return () => {
-      clearTimeout(timer);
+      disposed = true;
+      if (rafId1) cancelAnimationFrame(rafId1);
+      if (rafId2) cancelAnimationFrame(rafId2);
       map.remove();
       mapInstanceRef.current = null;
       layerGroupRef.current = null;
@@ -1028,12 +1022,12 @@ function OverviewMap({
       prevPointsSignatureRef.current = "";
       setMapReady(false);
     };
-  }, [canRenderMap, leafletReady]);
+  }, [canRenderMap, leafletLib]);
 
   // Hàm căn lại khung nhìn bao phủ toàn bộ các điểm hiện có
   const fitAllPoints = useCallback(() => {
     const map = mapInstanceRef.current;
-    const L = window.L;
+    const L = leafletLib;
     if (!map || !L || mapPoints.length === 0) return;
 
     if (mapPoints.length === 1) {
@@ -1042,14 +1036,14 @@ function OverviewMap({
       const bounds = L.latLngBounds(mapPoints.map((p) => [p.lat, p.lng]));
       map.fitBounds(bounds, { padding: [42, 42], maxZoom: 16 });
     }
-  }, [mapPoints]);
+  }, [mapPoints, leafletLib]);
 
   // Vẽ lại các marker & popup khi bản đồ sẵn sàng hoặc danh sách điểm / chế độ nhãn thay đổi
   useEffect(() => {
     if (!mapReady) return;
     const map = mapInstanceRef.current;
     const group = layerGroupRef.current;
-    const L = window.L;
+    const L = leafletLib;
     if (!map || !group || !L) return;
 
     group.clearLayers();
@@ -1114,7 +1108,7 @@ function OverviewMap({
       fitAllPoints();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mapReady, mapPoints, showPermanentLabels, fitAllPoints]);
+  }, [mapReady, leafletLib, mapPoints, showPermanentLabels, fitAllPoints]);
 
   // Cập nhật riêng màu sắc, kích thước & nhãn tooltip của marker khi dòng đang chọn (currentId) đổi
   useEffect(() => {
@@ -1192,7 +1186,7 @@ function OverviewMap({
       ) : (
         <div className="osm-map-wrapper">
           <div ref={mapContainerRef} className="osm-map-canvas" />
-          {leafletReady && mapPoints.length === 0 && (
+          {leafletLib && mapPoints.length === 0 && (
             <div className="osm-empty-overlay">
               Chưa có bản ghi nào có tọa độ hợp lệ để hiển thị trên bản đồ.
             </div>
@@ -1288,38 +1282,56 @@ export default function App() {
     []
   );
 
+  // Tính trước metadata của từng cột để tái sử dụng cho chuyển đổi form, tìm kiếm và lọc cột
+  const columnSpecs = useMemo(
+    () =>
+      headers.map((h, i) => ({
+        index: i,
+        rawHeader: h,
+        colName: stripRequiredMark(h),
+        meta: fieldMetaAt(inputType, i, "textarea"),
+      })),
+    [headers, inputType]
+  );
+
+  const colSpecByName = useMemo(() => {
+    const map = new Map();
+    columnSpecs.forEach((spec) => {
+      map.set(spec.colName, spec);
+    });
+    return map;
+  }, [columnSpecs]);
+
   // Chuyển một hàng dữ liệu từ Sheet (mảng theo header) -> object formData
   const rowToForm = useCallback(
     (row) => {
       const safeRow = Array.isArray(row) ? row : [];
       const obj = {};
-      headers.forEach((col, i) => {
-        const rawVal = safeRow[i] ?? "";
-        const t = typeOf(inputType, i);
-        if (t === "date") {
-          obj[col] = formatDateForInput(rawVal);
-        } else if (t === "location") {
+      columnSpecs.forEach(({ rawHeader, index, meta }) => {
+        const rawVal = safeRow[index] ?? "";
+        if (meta.kind === "date") {
+          obj[rawHeader] = formatDateForInput(rawVal);
+        } else if (meta.kind === "location") {
           const parsed = extractCoords(rawVal);
-          obj[col] = parsed ? parsed.coords : String(rawVal);
+          obj[rawHeader] = parsed ? parsed.coords : String(rawVal);
         } else {
-          obj[col] = String(rawVal);
+          obj[rawHeader] = String(rawVal);
         }
       });
       return obj;
     },
-    [headers, inputType]
+    [columnSpecs]
   );
 
   // Chuyển object formData -> mảng hàng chuẩn bị gửi lên GAS / lưu vào bảng
   const formToRow = useCallback(
     (form) =>
-      headers.map((col, i) => {
-        const rawVal = form?.[col] ?? "";
-        const t = typeOf(inputType, i);
-        if (t === "date") {
+      columnSpecs.map(({ rawHeader, meta }) => {
+        const rawVal = form?.[rawHeader] ?? "";
+        if (meta.kind === "date") {
           return formatDateForSheet(rawVal);
         }
-        if (t === "location") {
+        if (meta.kind === "location") {
           const trimmed = String(rawVal).trim();
           if (!trimmed) return "";
           const parsed = extractCoords(trimmed);
@@ -1327,7 +1339,7 @@ export default function App() {
         }
         return String(rawVal);
       }),
-    [headers, inputType]
+    [columnSpecs]
   );
 
   /* ---- Tải dữ liệu từ GAS (GET) ---- */
@@ -1386,37 +1398,56 @@ export default function App() {
     setPage(1);
   }, []);
 
+  // Chuẩn hóa trước chuỗi hiển thị (lowercase) theo từng ô để tránh định dạng lặp lại trong vòng lặp lọc
+  const indexedRows = useMemo(
+    () =>
+      data.map((row) => {
+        const lowerCells = columnSpecs.map(({ index, meta }) =>
+          index === ID_COL
+            ? ""
+            : formatCellDisplay(row[index] ?? "", meta.kind).trim().toLowerCase()
+        );
+        return { row, lowerCells };
+      }),
+    [data, columnSpecs]
+  );
+
   const filteredData = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    const activeEntries = Object.entries(colFilters).filter(
-      ([, v]) => String(v ?? "").trim() !== ""
-    );
+    const activeFilters = Object.entries(colFilters)
+      .map(([colName, filterVal]) => {
+        const target = String(filterVal ?? "").trim().toLowerCase();
+        if (!target) return null;
+        const spec = colSpecByName.get(colName);
+        if (!spec || spec.index === ID_COL) return null;
+        return { spec, target };
+      })
+      .filter(Boolean);
 
-    if (!q && activeEntries.length === 0) return data;
+    if (!q && activeFilters.length === 0) return data;
 
-    return data.filter((row) => {
-      for (const [colName, filterVal] of activeEntries) {
-        const colIdx = headers.findIndex((h) => stripRequiredMark(h) === colName);
-        if (colIdx < 0) continue;
-        const cellText = formatCellDisplay(row[colIdx] ?? "", typeOf(inputType, colIdx))
-          .trim()
-          .toLowerCase();
-        const target = String(filterVal).trim().toLowerCase();
-        const t = typeOf(inputType, colIdx);
-        if (isChoiceType(t)) {
-          if (cellText !== target) return false;
-        } else if (!cellText.includes(target)) {
-          return false;
+    return indexedRows
+      .filter(({ lowerCells }) => {
+        for (const { spec, target } of activeFilters) {
+          const cellText = lowerCells[spec.index] ?? "";
+          if (spec.meta.kind === "option") {
+            const selectedTokens = cellText
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean);
+            if (!selectedTokens.includes(target)) return false;
+          } else if (spec.meta.isChoice) {
+            if (cellText !== target) return false;
+          } else if (!cellText.includes(target)) {
+            return false;
+          }
         }
-      }
 
-      if (!q) return true;
-      return row.some((c, i) => {
-        if (i === ID_COL) return false;
-        return formatCellDisplay(c ?? "", typeOf(inputType, i)).toLowerCase().includes(q);
-      });
-    });
-  }, [data, headers, inputType, filter, colFilters]);
+        if (!q) return true;
+        return lowerCells.some((cellText, i) => i !== ID_COL && cellText.includes(q));
+      })
+      .map(({ row }) => row);
+  }, [data, indexedRows, filter, colFilters, colSpecByName]);
 
   const pickRow = useCallback(
     (row) => {
@@ -1589,7 +1620,7 @@ export default function App() {
     for (let i = 0; i < headers.length; i++) {
       if (i === ID_COL) continue;
       const col = headers[i];
-      if (parseFieldMeta(inputType[i]).kind === "location") {
+      if (fieldMetaAt(inputType, i).kind === "location") {
         const trimmed = String(normalizedForm[col] ?? "").trim();
         if (trimmed) {
           const parsed = extractCoords(trimmed);
