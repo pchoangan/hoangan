@@ -77,7 +77,28 @@ const extractCoords = (raw) => {
     return coords ? { lat: Number(plain[1]), lng: Number(plain[2]), coords } : null;
   }
 
-  // 2. Chỉ phân tích URL khi chuỗi bắt đầu bằng http:// hoặc https:// để tránh ném lỗi URL không cần thiết
+  // 2. Dạng tọa độ có ký hiệu độ & hướng kiểu Apple Maps: "10,77518° B, 106,68169° Đ" hoặc "10.77518° N, 106.68169° E"
+  const dirMatch = s.match(
+    /^([+-]?\d{1,2}(?:[.,]\d+)?)\s*°?\s*([BNS])\s*[,;\s]+\s*([+-]?\d{1,3}(?:[.,]\d+)?)\s*°?\s*([ĐTEW])$/i
+  );
+  if (dirMatch) {
+    const rawLat = Number(dirMatch[1].replace(",", "."));
+    const latDir = dirMatch[2].toUpperCase();
+    const rawLng = Number(dirMatch[3].replace(",", "."));
+    const lngDir = dirMatch[4].toUpperCase();
+
+    const lat = latDir === "N" || latDir === "S"
+      ? (latDir === "S" ? -Math.abs(rawLat) : Math.abs(rawLat))
+      : Math.abs(rawLat); // "B" = Bắc (+)
+    const lng = lngDir === "T" || lngDir === "W"
+      ? -Math.abs(rawLng) // "T" = Tây (-), "W" = West (-)
+      : Math.abs(rawLng); // "Đ" = Đông (+), "E" = East (+)
+
+    const coords = formatLatLng(lat, lng);
+    return coords ? { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)), coords } : null;
+  }
+
+  // 3. Chỉ phân tích URL khi chuỗi bắt đầu bằng http:// hoặc https:// để tránh ném lỗi URL không cần thiết
   if (/^https?:\/\//i.test(s)) {
     try {
       const parsed = new URL(s);
