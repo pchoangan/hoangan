@@ -852,8 +852,16 @@ function RecordForm({
     </form>
   );
 }
-
 /* ====================== 5B. COMPONENT: BẢN ĐỒ TỔNG QUAN (LEAFLET + OSM) ====================== */
+/*
+ * LƯU Ý THỰC HÀNH (LEAFLET):
+ * Hiện tại OverviewMap đang nạp CSS & JS của Leaflet động qua unpkg.com.
+ * Sinh viên có thể chọn cách an toàn và đồng bộ hơn bằng cách:
+ *   1. Cài gói vào package.json: npm install leaflet
+ *   2. Kiểm tra build: npm run build / next build
+ *   3. Chuyển sang nạp theo module chuẩn (import "leaflet/dist/leaflet.css" và import("leaflet"))
+ *      thay vì tải script/stylesheet từ unpkg.com.
+ */
 const LEAFLET_CSS_URL = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";
 const LEAFLET_JS_URL = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
 
@@ -895,9 +903,24 @@ function OverviewMap({
     lockedRef.current = locked;
   }, [onPick, locked]);
 
-  // Nạp động CSS & JS của Leaflet từ CDN (chỉ nạp 1 lần duy nhất)
+  // Tìm các cột có kiểu "location" trước effect nạp thư viện để tránh dùng biến trước khi khai báo
+  const locationColIndices = useMemo(
+    () =>
+      headers
+        .map((_, idx) =>
+          idx !== ID_COL && fieldMetaAt(inputType, idx).kind === "location"
+            ? idx
+            : -1
+        )
+        .filter((idx) => idx >= 0),
+    [headers, inputType]
+  );
+
+  const canRenderMap = headers.length > 0 && locationColIndices.length > 0;
+
+  // Nạp động CSS & JS của Leaflet từ CDN chỉ khi bảng có ít nhất một cột location
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (!canRenderMap || typeof window === "undefined") return;
     let cancelled = false;
 
     if (window.L) {
@@ -972,22 +995,7 @@ function OverviewMap({
       script.removeEventListener("load", onScriptLoad);
       script.removeEventListener("error", onScriptError);
     };
-  }, []);
-
-  // Tìm các cột có kiểu "location"
-  const locationColIndices = useMemo(
-    () =>
-      headers
-        .map((_, idx) =>
-          idx !== ID_COL && fieldMetaAt(inputType, idx).kind === "location"
-            ? idx
-            : -1
-        )
-        .filter((idx) => idx >= 0),
-    [headers, inputType]
-  );
-
-  const canRenderMap = headers.length > 0 && locationColIndices.length > 0;
+  }, [canRenderMap]);
 
   // Trích xuất toàn bộ điểm có tọa độ hợp lệ từ tập dữ liệu đang chọn
   const mapPoints = useMemo(() => {
@@ -1930,7 +1938,7 @@ export default function App() {
       <ErrorList
         items={errorRow}
         onPick={(e) => {
-          setFormData(rowToForm(e.row || e));
+          pickRow(e.row || e);
           showNotice("Đã đưa bản ghi lỗi lên form.", "info");
         }}
         onRetry={retryError}
