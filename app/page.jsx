@@ -1285,23 +1285,37 @@ export default function App() {
   const [formData, setFormData] = useState({});
   const [submitting, setSubmitting] = useState(false);
   const [locatingCol, setLocatingCol] = useState("");
-  const [confirmDel, setConfirmDel] = useState(false);
+  const [confirmDelId, setConfirmDelId] = useState("");
   const [notice, setNotice] = useState({ text: "", type: "info" });
   const [simulateError, setSimulateError] = useState(false);
 
   const busyRef = useRef(false);
   const formRef = useRef(null);
+  const errorLoadedRef = useRef(false);
 
-  const [errorRow, setErrorRow] = useState(() => {
+  const [errorRow, setErrorRow] = useState([]);
+
+  // Chỉ đọc localStorage sau khi đã mount trên trình duyệt để tránh lệch hydration SSR/Client
+  useEffect(() => {
     try {
       const p = JSON.parse(localStorage.getItem(ERROR_CACHE_KEY) || "[]");
-      return Array.isArray(p) ? p : [];
+      if (Array.isArray(p) && p.length > 0) {
+        setErrorRow(p);
+      }
     } catch {
-      return [];
+      // Bỏ qua nếu JSON hỏng hoặc trình duyệt chặn localStorage
+    } finally {
+      errorLoadedRef.current = true;
     }
-  });
 
+    return () => {
+      errorLoadedRef.current = false;
+    };
+  }, []);
+
+  // Chỉ lưu lại localStorage sau khi đã nạp xong dữ liệu cũ (tránh ghi đè [] ở lần mount đầu)
   useEffect(() => {
+    if (!errorLoadedRef.current) return;
     try {
       localStorage.setItem(ERROR_CACHE_KEY, JSON.stringify(errorRow));
     } catch {
@@ -1422,6 +1436,8 @@ export default function App() {
   );
   const hasSelectedRow = Boolean(selectedDataRow);
   const isEditingExisting = hasSelectedRow && !isNewFail;
+  const isBusy = submitting || Boolean(locatingCol);
+  const isConfirmingDelete = Boolean(currentId) && confirmDelId === currentId;
 
   /* ---- Lọc & Phân trang dữ liệu ---- */
   const handleFilterChange = useCallback((val) => {
@@ -1548,26 +1564,76 @@ export default function App() {
     [showNotice]
   );
 
-  const validateForm = (form) => {
-    const hasContent = headers.some(
-      (h, i) => i !== ID_COL && String(form[h] ?? "").trim() !== ""
-    );
-    if (!hasContent) {
-      showNotice("Vui lòng nhập ít nhất một thông tin trước khi lưu.", "error");
-      return false;
-    }
+  // Chuẩn hóa & kiểm tra các trường có kiểu "location"; trả về form đã chuẩn hóa hoặc null nếu không hợp lệ
+  const normalizeLocationFields = useCallback(
+    (form) => {
+      let nextForm = form;
 
-    for (let i = 0; i < headers.length; i++) {
-      if (i === ID_COL) continue;
-      const col = headers[i];
-      if (isRequiredCol(col) && !String(form[col] ?? "").trim()) {
-        showNotice(`Vui lòng nhập trường bắt buộc: "${stripRequiredMark(col)}"`, "error");
+      for (const { index, rawHeader, colName, meta } of columnSpecs) {
+        if (index === ID_COL || meta.kind !== "location") continue;
+
+        const rawVal = nextForm?.[rawHeader] ?? "";
+        const trimmed = String(rawVal).trim();
+        if (!trimmed) {
+          if (rawVal !== "") {
+            nextForm = { ...nextForm, [rawHeader]: "" };
+          }
+          continue;
+        }
+
+        const parsed = extractCoords(trimmed);
+        if (!parsed) {
+          showNotice(
+            `Giá trị "${trimmed}" ở cột "${colName}" không phải tọa độ hoặc link bản đồ hợp lệ.`,
+            "error"
+          );
+          return null;
+        }
+
+        if (parsed.coords !== rawVal) {
+          nextForm = { ...nextForm, [rawHeader]: parsed.coords };
+        }
+      }
+
+      return nextForm;
+    },
+    [columnSpecs, showNotice]
+  );
+
+  const validateForm = useCallback(
+    (form) => {
+      const hasContent = headers.some(
+        (h, i) => i !== ID_COL && String(form[h] ?? "").trim() !== ""
+      );
+      if (!hasContent) {
+        showNotice("Vui lòng nhập ít nhất một thông tin trước khi lưu.", "error");
         return false;
       }
-    }
 
-    return true;
-  };
+      for (let i = 0; i < headers.length; i++) {
+        if (i === ID_COL) continue;
+        const col = headers[i];
+        if (isRequiredCol(col) && !String(form[col] ?? "").trim()) {
+          showNotice(`Vui lòng nhập trường bắt buộc: "${stripRequiredMark(col)}"`, "error");
+          return false;
+        }
+      }
+
+      return true;
+    },
+    [headers, showNotice]
+  );
+
+  // Hàm dùng chung cho Tạo Mới, Cập Nhật và Thử lại: trả về form hợp lệ đã chuẩn hóa hoặc null
+  const prepareFormForSave = useCallback(
+    (form) => {
+      const cleanForm = normalizeLocationFields(form);
+      if (!cleanForm) return null;
+      if (!validateForm(cleanForm)) return null;
+      return cleanForm;
+    },
+    [normalizeLocationFields, validateForm]
+  );
 
   /* ---- Gửi dữ liệu lên GAS (POST) ---- */
   const sendData = async (action, form) => {
@@ -1630,10 +1696,11 @@ export default function App() {
 
   /* ---- Các thao tác CRUD ---- */
   const addRow = () => {
-    if (!validateForm(formData)) return;
+    const cleanForm = prepareFormForSave(formData);
+    if (!cleanForm) return;
 
     const targetId = isNewFail ? currentId : `NEW_${Date.now()}`;
-    const nextForm = { ...formData, [idKey]: targetId };
+    const nextForm = { ...cleanForm, [idKey]: targetId };
     const optimisticRow = formToRow(nextForm);
     const nextCount = data.some((r) => String(r[ID_COL]) === targetId)
       ? data.length
@@ -1657,34 +1724,14 @@ export default function App() {
       return showNotice("Không tìm thấy ID trùng khớp trong dữ liệu!", "error");
     }
 
-    // Chuẩn hóa tự động các trường location trước khi lưu (phòng trường hợp bấm ✓ Lưu ngay mà chưa rời ô)
-    let normalizedForm = formData;
-    for (let i = 0; i < headers.length; i++) {
-      if (i === ID_COL) continue;
-      const col = headers[i];
-      if (fieldMetaAt(inputType, i).kind === "location") {
-        const trimmed = String(normalizedForm[col] ?? "").trim();
-        if (trimmed) {
-          const parsed = extractCoords(trimmed);
-          if (!parsed) {
-            return showNotice(
-              `Giá trị "${trimmed}" ở cột "${stripRequiredMark(col)}" không phải tọa độ hoặc link bản đồ hợp lệ.`,
-              "error"
-            );
-          }
-          if (parsed.coords !== normalizedForm[col]) {
-            normalizedForm = { ...normalizedForm, [col]: parsed.coords };
-          }
-        }
-      }
+    const cleanForm = prepareFormForSave(formData);
+    if (!cleanForm) return;
+
+    if (cleanForm !== formData) {
+      setFormData(cleanForm);
     }
 
-    if (normalizedForm !== formData) {
-      setFormData(normalizedForm);
-    }
-    if (!validateForm(normalizedForm)) return;
-
-    sendData("update", normalizedForm);
+    sendData("update", cleanForm);
   };
 
   const deleteRow = () => {
@@ -1699,13 +1746,15 @@ export default function App() {
       return showNotice(`Đã xóa bản ghi tạm (${currentId}).`, "success");
     }
 
-    setConfirmDel(false);
+    if (!isConfirmingDelete) return;
+
+    setConfirmDelId("");
     sendData("delete", formData);
   };
 
   const clearForm = () => {
     setFormData(buildEmptyForm(headers));
-    setConfirmDel(false);
+    setConfirmDelId("");
     showNotice("Đã làm mới form.", "info");
   };
 
@@ -1715,9 +1764,23 @@ export default function App() {
   };
 
   const retryError = (e) => {
-    const nextForm = rowToForm(e.row || e);
-    setFormData(nextForm);
-    sendData(e.action && e.action !== "unknown" ? e.action : "create", nextForm);
+    const action = e.action && e.action !== "unknown" ? e.action : "create";
+    const rawForm = rowToForm(e.row || e);
+
+    if (action === "delete") {
+      setFormData(rawForm);
+      sendData("delete", rawForm);
+      return;
+    }
+
+    const cleanForm = prepareFormForSave(rawForm);
+    if (!cleanForm) {
+      setFormData(rawForm);
+      return;
+    }
+
+    setFormData(cleanForm);
+    sendData(action, cleanForm);
   };
 
   const primaryCreateLabel = submitting
@@ -1733,7 +1796,7 @@ export default function App() {
       <style>{CSS}</style>
 
       <div className="top">
-        <button type="button" onClick={fetchData} disabled={loading || submitting}>
+        <button type="button" onClick={fetchData} disabled={loading || isBusy}>
           {loading ? "Đang tải..." : "Reload dữ liệu"}
         </button>
 
@@ -1767,7 +1830,7 @@ export default function App() {
           errorIds={errorIds}
           currentId={currentId}
           onPick={pickRow}
-          locked={submitting || Boolean(locatingCol)}
+          locked={isBusy}
         />
       </div>
 
@@ -1783,7 +1846,7 @@ export default function App() {
         onNotice={showNotice}
         currentId={currentId}
         onClear={clearForm}
-        disabled={submitting}
+        disabled={isBusy}
         locatingCol={locatingCol}
         onPickLocation={handlePickLocation}
       />
@@ -1812,11 +1875,11 @@ export default function App() {
                 type="button"
                 className="btn-primary"
                 onClick={updateRow}
-                disabled={submitting}
+                disabled={isBusy}
               >
                 {submitting ? "Đang cập nhật..." : "Cập Nhật"}
               </button>
-              <button type="button" onClick={addRow} disabled={submitting}>
+              <button type="button" onClick={addRow} disabled={isBusy}>
                 {primaryCreateLabel}
               </button>
             </>
@@ -1825,23 +1888,27 @@ export default function App() {
               type="button"
               className="btn-primary"
               onClick={addRow}
-              disabled={submitting}
+              disabled={isBusy}
             >
               {primaryCreateLabel}
             </button>
           )}
 
-          {confirmDel ? (
+          {isConfirmingDelete ? (
             <>
               <button
                 type="button"
                 className="btn-danger"
                 onClick={deleteRow}
-                disabled={submitting}
+                disabled={isBusy}
               >
                 Xác nhận xóa?
               </button>
-              <button type="button" onClick={() => setConfirmDel(false)}>
+              <button
+                type="button"
+                onClick={() => setConfirmDelId("")}
+                disabled={isBusy}
+              >
                 Hủy
               </button>
             </>
@@ -1850,8 +1917,8 @@ export default function App() {
               <button
                 type="button"
                 className="btn-danger"
-                onClick={() => setConfirmDel(true)}
-                disabled={submitting}
+                onClick={() => setConfirmDelId(currentId)}
+                disabled={isBusy}
               >
                 {isNewFail ? "Xóa bản ghi tạm" : "Xóa"}
               </button>
@@ -1868,7 +1935,7 @@ export default function App() {
         }}
         onRetry={retryError}
         onClear={clearErrors}
-        disabled={submitting}
+        disabled={isBusy}
       />
 
       <OverviewMap
@@ -1878,7 +1945,7 @@ export default function App() {
         allRows={data}
         currentId={currentId}
         onPick={pickRow}
-        locked={submitting || Boolean(locatingCol)}
+        locked={isBusy}
       />
     </div>
   );
