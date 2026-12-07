@@ -4,7 +4,7 @@ import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 /* ====================== 1. CẤU HÌNH & HẰNG SỐ ====================== */
 const API_ENDPOINT = "/api/google-sheets";
 const ROWS_PER_PAGE = 6;
-const REQUEST_TIMEOUT_MS = 15000;
+const REQUEST_TIMEOUT_MS = 25000;
 const ID_COL = 0;
 const MAP_LABEL_COL = 1;
 const ERROR_CACHE_KEY = "errorRowState";
