@@ -198,22 +198,14 @@ const upsertRowById = (rows, targetId, nextRow) =>
     : [...rows, nextRow];
 
 /* ====================== 3. GỌI API ====================== */
-async function callGas(url, options) {
+async function callApi(url, options) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
   try {
-    const res = await fetch(url, { redirect: "follow", ...options, signal: ctrl.signal });
-    const text = await res.text();
-    let json = null;
-    try {
-      json = JSON.parse(text);
-    } catch {
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      throw new Error("Máy chủ không trả về JSON hợp lệ");
-    }
-    if (!res.ok) {
-      throw new Error(json?.message || `HTTP ${res.status}`);
-    }
+    const res = await fetch(url, { ...options, signal: ctrl.signal });
+    const json = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(json?.message || `HTTP ${res.status}`);
+    if (!json) throw new Error("Máy chủ không trả về JSON hợp lệ");
     return json;
   } catch (err) {
     if (err.name === "AbortError") throw new Error("Hết thời gian chờ phản hồi từ máy chủ, vui lòng thử lại");
@@ -662,6 +654,15 @@ function OverviewMap({ headers, inputType, rows, allRows, currentId, onPick, loc
       if (cancelled) return;
       setMapError("Không thể tải thư viện bản đồ Leaflet (kiểm tra kết nối mạng).");
     };
+    const attachScriptListeners = (el, onLoad, onError) => {
+      el.addEventListener("load", onLoad);
+      el.addEventListener("error", onError);
+      return () => {
+        cancelled = true;
+        el.removeEventListener("load", onLoad);
+        el.removeEventListener("error", onError);
+      };
+    };
     const existingScript = document.querySelector(`script[src="${LEAFLET_JS_URL}"]`);
     if (existingScript) {
       if (window.L || existingScript.dataset.loaded === "true") {
@@ -676,13 +677,7 @@ function OverviewMap({ headers, inputType, rows, allRows, currentId, onPick, loc
           cancelled = true;
         };
       }
-      existingScript.addEventListener("load", handleLoad);
-      existingScript.addEventListener("error", handleError);
-      return () => {
-        cancelled = true;
-        existingScript.removeEventListener("load", handleLoad);
-        existingScript.removeEventListener("error", handleError);
-      };
+      return attachScriptListeners(existingScript, handleLoad, handleError);
     }
     const script = document.createElement("script");
     script.src = LEAFLET_JS_URL;
@@ -695,14 +690,8 @@ function OverviewMap({ headers, inputType, rows, allRows, currentId, onPick, loc
       script.dataset.error = "true";
       handleError();
     };
-    script.addEventListener("load", onScriptLoad);
-    script.addEventListener("error", onScriptError);
     document.body.appendChild(script);
-    return () => {
-      cancelled = true;
-      script.removeEventListener("load", onScriptLoad);
-      script.removeEventListener("error", onScriptError);
-    };
+    return attachScriptListeners(script, onScriptLoad, onScriptError);
   }, [canRenderMap]);
 
   const mapPoints = useMemo(() => {
@@ -1011,8 +1000,7 @@ export default function App() {
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      const sep = API_ENDPOINT.includes("?") ? "&" : "?";
-      const json = await callGas(`${API_ENDPOINT}${sep}t=${Date.now()}`);
+      const json = await callApi(`${API_ENDPOINT}?t=${Date.now()}`);
       assertSuccess(json);
       const h = Array.isArray(json.header) ? json.header : [];
       setHeaders(h);
@@ -1166,17 +1154,20 @@ export default function App() {
 
   const validateForm = useCallback(
     (form) => {
-      if (!headers.some((h, i) => i !== ID_COL && String(form[h] ?? "").trim() !== "")) {
-        showNotice("Vui lòng nhập ít nhất một thông tin trước khi lưu.", "error");
-        return false;
-      }
+      let hasContent = false;
       for (let i = 0; i < headers.length; i++) {
         if (i === ID_COL) continue;
         const col = headers[i];
-        if (isRequiredCol(col) && !String(form[col] ?? "").trim()) {
+        const val = String(form[col] ?? "").trim();
+        if (val) hasContent = true;
+        else if (isRequiredCol(col)) {
           showNotice(`Vui lòng nhập trường bắt buộc: "${stripRequiredMark(col)}"`, "error");
           return false;
         }
+      }
+      if (!hasContent) {
+        showNotice("Vui lòng nhập ít nhất một thông tin trước khi lưu.", "error");
+        return false;
       }
       return true;
     },
@@ -1200,7 +1191,7 @@ export default function App() {
     const payloadData = Object.fromEntries(headers.map((h, i) => [h, row[i]]));
     try {
       if (simulateError) throw new Error("Giả lập lỗi kết nối API GAS");
-      const res = await callGas(API_ENDPOINT, {
+      const res = await callApi(API_ENDPOINT, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action, id: recordId, data: payloadData }),
@@ -1474,7 +1465,6 @@ input[type="text"],input[type="date"],input[type="time"],input[type="datetime-lo
 input[type="date"],input[type="time"],input[type="datetime-local"]{-webkit-appearance:none;appearance:none}
 select{-webkit-appearance:none;appearance:none;padding-right:36px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23475569' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 12px center;background-size:16px}
 input:focus,select:focus,textarea:focus{outline:none;border-color:#04aa6d;box-shadow:0 0 0 3px rgba(4,170,109,.16)}
-input[readonly]{background:#f8fafc;color:#475569;cursor:default}
 .loc-actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:4px}
 .btn-loc{min-height:36px;padding:6px 12px;font-size:13.5px;background:#eff6ff;border-color:#93c5fd;color:#1d4ed8}
 .btn-loc:hover:not(:disabled){background:#dbeafe;border-color:#60a5fa}
