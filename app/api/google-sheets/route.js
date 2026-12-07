@@ -9,7 +9,7 @@ const GAS_API_URL =
   process.env.GAS_API_URL ||
   "https://script.google.com/macros/s/AKfycbyiYjtiysvQGs6D7iCsi8uvZRqut99IdY_WNqQNRa4FPlzAUOnvOgJEMOdSiemkg9Zj/exec";
 
-const REQUEST_TIMEOUT_MS = 15000;
+const REQUEST_TIMEOUT_MS = 20000;
 const ALLOWED_ACTIONS = new Set(["create", "update", "delete"]);
 
 /**
