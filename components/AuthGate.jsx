@@ -1,0 +1,314 @@
+"use client";
+import { useState, useEffect, useCallback } from "react";
+
+// URL Web App của GAS Auth (kiểm tra login & active)
+const AUTH_GAS_URL =
+  "https://script.google.com/macros/s/AKfycbwWgP0kwNZ8WBxR8MJLBNAIMcVnXsWnj77u5Q2bhpFsGh_GhQ83z2MwwWc0fOjVzqw/exec";
+const STORAGE_KEY = "auth_gate";
+
+/**
+ * AuthGate bọc ngoài {children} trong layout.js:
+ * - Không sửa bất kỳ dòng nào của page chính.
+ * - Tự động chặn các lời gọi fetch GET của page chính (trừ chính AUTH_GAS_URL)
+ *   để kiểm tra token & status === "active" trên Google Sheets.
+ * - Khi admin xóa "active" trên Sheet, chỉ cần tải lại / render lại bảng (gọi GET)
+ *   là AuthGate tự động đăng xuất và quay về màn hình Login.
+ */
+export default function AuthGate({ children }) {
+  const [auth, setAuth] = useState(null);
+  const [ready, setReady] = useState(false);
+
+  // State cho form Login tối giản
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPass, setShowPass] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  const forceLogout = useCallback((reason = "") => {
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      /* bỏ qua */
+    }
+    setAuth(null);
+    if (reason) setError(reason);
+  }, []);
+
+  // Hàm gọi GAS kiểm tra token & status === "active"
+  const verifySessionActive = useCallback(
+    async (session) => {
+      if (!session?.username || !session?.token) {
+        forceLogout();
+        return false;
+      }
+      try {
+        const res = await fetch(AUTH_GAS_URL, {
+          method: "POST",
+          redirect: "follow",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({
+            action: "check",
+            username: session.username,
+            token: session.token,
+          }),
+        });
+        const json = await res.json().catch(() => null);
+        if (!json || json.status !== "success" || json.active !== true) {
+          forceLogout(json?.message || "Tài khoản đã bị tắt quyền active hoặc hết phiên.");
+          return false;
+        }
+        return true;
+      } catch {
+        // Nếu rớt mạng tạm thời khi kiểm tra, giữ phiên hiện tại để tránh văng oan
+        return true;
+      }
+    },
+    [forceLogout]
+  );
+
+  // 1. Đọc phiên lưu trong localStorage khi mở trang
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+      if (saved?.username && saved?.token) {
+        setAuth(saved);
+      }
+    } catch {
+      /* bỏ qua */
+    } finally {
+      setReady(true);
+    }
+  }, []);
+
+  // 2. Bắt mọi lời gọi window.fetch dạng GET của page chính để kiểm tra active
+  useEffect(() => {
+    if (!auth || typeof window === "undefined") return;
+
+    const origFetch = window.fetch.bind(window);
+
+    window.fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input?.url || "";
+      const method = String(init?.method || (typeof input !== "string" ? input?.method : "") || "GET").toUpperCase();
+
+      // Chỉ kiểm soát hàm GET của ứng dụng chính (bỏ qua POST và bỏ qua request tới chính AUTH_GAS_URL)
+      const isAppGet = method === "GET" && url && !url.startsWith(AUTH_GAS_URL);
+
+      if (isAppGet) {
+        // Gọi bằng origFetch để không bị đệ quy
+        const checkRes = await origFetch(AUTH_GAS_URL, {
+          method: "POST",
+          redirect: "follow",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({
+            action: "check",
+            username: auth.username,
+            token: auth.token,
+          }),
+        }).catch(() => null);
+
+        const checkJson = await checkRes?.json().catch(() => null);
+        if (checkJson && (checkJson.status !== "success" || checkJson.active !== true)) {
+          forceLogout(checkJson.message || "Tài khoản đã bị khóa (mất trạng thái active).");
+          // Trả về response rỗng để page chính không báo lỗi crash khi đang unmount
+          return new Response(JSON.stringify({ status: "error", message: "Unauthorized" }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+      }
+
+      return origFetch(input, init);
+    };
+
+    return () => {
+      window.fetch = origFetch;
+    };
+  }, [auth, forceLogout]);
+
+  // Xử lý đăng nhập
+  const handleLogin = async (e) => {
+    e.preventDefault();
+    if (loading) return;
+    setError("");
+
+    const u = username.trim();
+    const p = password.trim();
+    if (!u || !p) {
+      setError("Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu.");
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const res = await fetch(AUTH_GAS_URL, {
+        method: "POST",
+        redirect: "follow",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({ action: "login", username: u, password: p }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!json || json.status !== "success" || !json.auth) {
+        throw new Error(json?.message || "Đăng nhập thất bại.");
+      }
+
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(json.auth));
+      setAuth(json.auth);
+      setPassword("");
+    } catch (err) {
+      setError(err.message || "Lỗi kết nối máy chủ đăng nhập.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  if (!ready) return null;
+
+  // Chưa đăng nhập (hoặc vừa bị tắt active) -> Hiển thị cổng Login gọn nhẹ
+  if (!auth) {
+    return (
+      <div style={styles.shell}>
+        <form onSubmit={handleLogin} style={styles.card}>
+          <h2 style={styles.title}>Đăng Nhập Hệ Thống</h2>
+          <p style={styles.sub}>Tài khoản phải có trạng thái <b>active</b> trên Google Sheets</p>
+
+          {error && <div style={styles.errBox}>{error}</div>}
+
+          <label style={styles.label}>Tên đăng nhập</label>
+          <input
+            type="text"
+            autoFocus
+            placeholder="Ví dụ: sv001"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            disabled={loading}
+            style={styles.input}
+          />
+
+          <label style={styles.label}>Mật khẩu</label>
+          <div style={{ position: "relative", marginBottom: 14 }}>
+            <input
+              type={showPass ? "text" : "password"}
+              placeholder="Nhập mật khẩu..."
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              disabled={loading}
+              style={{ ...styles.input, marginBottom: 0, paddingRight: 52 }}
+            />
+            <button
+              type="button"
+              tabIndex={-1}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                setShowPass((v) => !v);
+              }}
+              style={styles.eyeBtn}
+            >
+              {showPass ? "Ẩn" : "Hiện"}
+            </button>
+          </div>
+
+          <button type="submit" disabled={loading} style={styles.submitBtn}>
+            {loading ? "Đang kiểm tra..." : "Đăng nhập"}
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  // Đã đăng nhập -> Render nguyên vẹn page chính + 1 nút Đăng xuất nhỏ ở góc trên bên phải
+  return (
+    <div style={{ position: "relative" }}>
+      <button
+        type="button"
+        onClick={() => forceLogout()}
+        title={`Đăng xuất (${auth.fullName || auth.username})`}
+        style={styles.logoutBtn}
+      >
+        Đăng xuất ({auth.username})
+      </button>
+      {children}
+    </div>
+  );
+}
+
+const styles = {
+  shell: {
+    minHeight: "100vh",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    padding: 16,
+    background: "#f1f5f9",
+    fontFamily: "-apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif",
+  },
+  card: {
+    width: "100%",
+    maxWidth: 380,
+    background: "#fff",
+    border: "1px solid #e2e8f0",
+    borderRadius: 14,
+    padding: 24,
+    boxShadow: "0 8px 20px rgba(15, 23, 42, 0.06)",
+  },
+  title: { margin: "0 0 4px", fontSize: 20, fontWeight: 700, color: "#0f172a", textAlign: "center" },
+  sub: { margin: "0 0 18px", fontSize: 13, color: "#64748b", textAlign: "center" },
+  errBox: {
+    padding: "8px 12px",
+    marginBottom: 14,
+    borderRadius: 8,
+    background: "#fef2f2",
+    border: "1px solid #fecaca",
+    color: "#991b1b",
+    fontSize: 13.5,
+  },
+  label: { display: "block", fontSize: 13.5, fontWeight: 600, color: "#334155", marginBottom: 5 },
+  input: {
+    width: "100%",
+    height: 42,
+    padding: "0 12px",
+    marginBottom: 14,
+    borderRadius: 8,
+    border: "1px solid #cbd5e1",
+    fontSize: 15,
+    boxSizing: "border-box",
+  },
+  eyeBtn: {
+    position: "absolute",
+    right: 6,
+    top: 5,
+    height: 32,
+    padding: "0 8px",
+    border: "none",
+    background: "transparent",
+    color: "#475569",
+    fontSize: 12.5,
+    fontWeight: 600,
+    cursor: "pointer",
+  },
+  submitBtn: {
+    width: "100%",
+    height: 42,
+    border: "none",
+    borderRadius: 8,
+    background: "#04aa6d",
+    color: "#fff",
+    fontSize: 15,
+    fontWeight: 600,
+    cursor: "pointer",
+  },
+  logoutBtn: {
+    position: "absolute",
+    top: 12,
+    right: 12,
+    zIndex: 30,
+    padding: "6px 12px",
+    borderRadius: 8,
+    border: "1px solid #fecaca",
+    background: "#fff",
+    color: "#dc2626",
+    fontSize: 13,
+    fontWeight: 600,
+    cursor: "pointer",
+  },
+};
