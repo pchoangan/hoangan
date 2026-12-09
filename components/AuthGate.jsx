@@ -216,32 +216,34 @@ export default function AuthGate({ children }) {
     );
   }
 
-  // Đã đăng nhập -> Render nguyên vẹn page chính + 1 nút icon Đăng xuất gọn ở góc trên bên phải
+  // Đã đăng nhập -> Render nguyên vẹn page chính + 1 nút icon Đăng xuất gọn trong khung nội dung
   return (
-    <div style={{ position: "relative" }}>
-      <button
-        type="button"
-        onClick={() => forceLogout()}
-        aria-label="Đăng xuất"
-        title={`Đăng xuất (${auth.fullName || auth.username})`}
-        style={styles.logoutBtn}
-      >
-        <svg
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2.2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
+    <div style={{ overflowX: "hidden" }}>
+      <div style={styles.topBar}>
+        <button
+          type="button"
+          onClick={() => forceLogout()}
+          aria-label="Đăng xuất"
+          title={`Đăng xuất (${auth.fullName || auth.username})`}
+          style={styles.logoutBtn}
         >
-          <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-          <polyline points="16 17 21 12 16 7" />
-          <line x1="21" x2="9" y1="12" y2="12" />
-        </svg>
-      </button>
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+            <polyline points="16 17 21 12 16 7" />
+            <line x1="21" x2="9" y1="12" y2="12" />
+          </svg>
+        </button>
+      </div>
       {children}
     </div>
   );
@@ -312,13 +314,17 @@ const styles = {
     fontWeight: 600,
     cursor: "pointer",
   },
+  topBar: {
+    maxWidth: 1100,
+    margin: "0 auto",
+    padding: "10px 12px 0",
+    display: "flex",
+    justifyContent: "flex-end",
+    boxSizing: "border-box",
+  },
   logoutBtn: {
-    position: "absolute",
-    top: 12,
-    right: 12,
-    zIndex: 30,
-    width: 36,
-    height: 36,
+    width: 34,
+    height: 34,
     padding: 0,
     borderRadius: 999,
     border: "1px solid #fecaca",
@@ -328,6 +334,6 @@ const styles = {
     alignItems: "center",
     justifyContent: "center",
     cursor: "pointer",
-    boxShadow: "0 2px 6px rgba(15, 23, 42, 0.08)",
+    boxShadow: "0 1px 4px rgba(15, 23, 42, 0.08)",
   },
 };
