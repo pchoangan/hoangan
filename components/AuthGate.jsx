@@ -178,7 +178,7 @@ export default function AuthGate({ children }) {
           <input
             type="text"
             autoFocus
-            placeholder="Ví dụ: sv001"
+            placeholder="nhập Username"
             value={username}
             onChange={(e) => setUsername(e.target.value)}
             disabled={loading}
@@ -216,34 +216,32 @@ export default function AuthGate({ children }) {
     );
   }
 
-  // Đã đăng nhập -> Render nguyên vẹn page chính + 1 nút icon Đăng xuất gọn trong khung nội dung
+  // Đã đăng nhập -> Render nguyên vẹn page chính + 1 nút icon Đăng xuất đặt absolute ngang dòng Reload dữ liệu
   return (
-    <div style={{ overflowX: "hidden" }}>
-      <div style={styles.topBar}>
-        <button
-          type="button"
-          onClick={() => forceLogout()}
-          aria-label="Đăng xuất"
-          title={`Đăng xuất (${auth.fullName || auth.username})`}
-          style={styles.logoutBtn}
+    <div style={styles.appWrap}>
+      <button
+        type="button"
+        onClick={() => forceLogout()}
+        aria-label="Đăng xuất"
+        title={`Đăng xuất (${auth.fullName || auth.username})`}
+        style={styles.logoutBtn}
+      >
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
         >
-          <svg
-            width="16"
-            height="16"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-            <polyline points="16 17 21 12 16 7" />
-            <line x1="21" x2="9" y1="12" y2="12" />
-          </svg>
-        </button>
-      </div>
+          <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+          <polyline points="16 17 21 12 16 7" />
+          <line x1="21" x2="9" y1="12" y2="12" />
+        </svg>
+      </button>
       {children}
     </div>
   );
@@ -314,15 +312,17 @@ const styles = {
     fontWeight: 600,
     cursor: "pointer",
   },
-  topBar: {
+  appWrap: {
+    position: "relative",
     maxWidth: 1100,
     margin: "0 auto",
-    padding: "10px 12px 0",
-    display: "flex",
-    justifyContent: "flex-end",
-    boxSizing: "border-box",
+    overflowX: "hidden",
   },
   logoutBtn: {
+    position: "absolute",
+    top: 15,
+    right: 12,
+    zIndex: 20,
     width: 34,
     height: 34,
     padding: 0,
