@@ -201,6 +201,21 @@ export default function AuthGate({ children }) {
               onMouseDown={(e) => {
                 e.preventDefault();
                 setShowPass((v) => !v);
+              }}
+              style={styles.eyeBtn}
+            >
+              {showPass ? "Ẩn" : "Hiện"}
+            </button>
+          </div>
+
+          <button type="submit" disabled={loading} style={styles.submitBtn}>
+            {loading ? "Đang đăng nhập..." : "Đăng nhập"}
+          </button>
+        </form>
+      </div>
+    );
+  }
+
   // Đã đăng nhập -> Render nguyên vẹn page chính + 1 nút icon Đăng xuất gọn ở góc trên bên phải
   return (
     <div style={{ position: "relative" }}>
