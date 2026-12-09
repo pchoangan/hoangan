@@ -201,31 +201,31 @@ export default function AuthGate({ children }) {
               onMouseDown={(e) => {
                 e.preventDefault();
                 setShowPass((v) => !v);
-              }}
-              style={styles.eyeBtn}
-            >
-              {showPass ? "Ẩn" : "Hiện"}
-            </button>
-          </div>
-
-          <button type="submit" disabled={loading} style={styles.submitBtn}>
-            {loading ? "Đang kiểm tra..." : "Đăng nhập"}
-          </button>
-        </form>
-      </div>
-    );
-  }
-
-  // Đã đăng nhập -> Render nguyên vẹn page chính + 1 nút Đăng xuất nhỏ ở góc trên bên phải
+  // Đã đăng nhập -> Render nguyên vẹn page chính + 1 nút icon Đăng xuất gọn ở góc trên bên phải
   return (
     <div style={{ position: "relative" }}>
       <button
         type="button"
         onClick={() => forceLogout()}
+        aria-label="Đăng xuất"
         title={`Đăng xuất (${auth.fullName || auth.username})`}
         style={styles.logoutBtn}
       >
-        Đăng xuất ({auth.username})
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+          <polyline points="16 17 21 12 16 7" />
+          <line x1="21" x2="9" y1="12" y2="12" />
+        </svg>
       </button>
       {children}
     </div>
@@ -302,13 +302,17 @@ const styles = {
     top: 12,
     right: 12,
     zIndex: 30,
-    padding: "6px 12px",
-    borderRadius: 8,
+    width: 36,
+    height: 36,
+    padding: 0,
+    borderRadius: 999,
     border: "1px solid #fecaca",
     background: "#fff",
     color: "#dc2626",
-    fontSize: 13,
-    fontWeight: 600,
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
     cursor: "pointer",
+    boxShadow: "0 2px 6px rgba(15, 23, 42, 0.08)",
   },
 };
