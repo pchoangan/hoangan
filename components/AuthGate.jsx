@@ -1,18 +1,23 @@
 "use client";
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 
-// URL Web App của GAS Auth (kiểm tra login & active)
-const AUTH_GAS_URL =
+// Endpoint xác thực qua Next.js Server (ẩn URL GAS khi chạy trên server/Vercel);
+// có fallback về GAS Auth trực tiếp nếu chạy ở môi trường preview tĩnh không có API route.
+const AUTH_SERVER_ENDPOINT = "/api/auth/login";
+const FALLBACK_AUTH_GAS_URL =
   "https://script.google.com/macros/s/AKfycbwWgP0kwNZ8WBxR8MJLBNAIMcVnXsWnj77u5Q2bhpFsGh_GhQ83z2MwwWc0fOjVzqw/exec";
 const STORAGE_KEY = "auth_gate";
 
+const isHttpOrigin = () =>
+  typeof window !== "undefined" && /^https?:$/i.test(window.location?.protocol || "");
+
 /**
- * AuthGate bọc ngoài {children} trong layout.js:
+ * auth_gate bọc ngoài {children} trong layout.js:
  * - Không sửa bất kỳ dòng nào của page chính.
- * - Tự động chặn các lời gọi fetch GET của page chính (trừ chính AUTH_GAS_URL)
- *   để kiểm tra token & status === "active" trên Google Sheets.
- * - Khi admin xóa "active" trên Sheet, chỉ cần tải lại / render lại bảng (gọi GET)
- *   là AuthGate tự động đăng xuất và quay về màn hình Login.
+ * - Dùng 1 useEffect duy nhất bọc window.fetch để kiểm soát đồng thời:
+ *   + GET (trừ request auth): kiểm tra token & status === "active" trên Google Sheets;
+ *     nếu mất "active" thì tự động đăng xuất và quay về màn hình Login.
+ *   + POST (trừ request auth): ném lỗi giả lập khi bật checkbox "Giả lập lỗi gửi API".
  */
 export default function AuthGate({ children }) {
   const [auth, setAuth] = useState(null);
@@ -25,17 +30,57 @@ export default function AuthGate({ children }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  // Trạng thái điều khiển trên đầu trang (đưa ra khỏi page chính để giữ page sạch khi xuất bản)
+  // Trạng thái điều khiển trên thanh đầu trang (đưa ra khỏi page chính)
   const [simulateError, setSimulateError] = useState(false);
+  const simulateErrorRef = useRef(false);
+  useEffect(() => {
+    simulateErrorRef.current = simulateError;
+  }, [simulateError]);
+
+  const useDirectAuthRef = useRef(!isHttpOrigin());
 
   const forceLogout = useCallback((reason = "") => {
     try {
       localStorage.removeItem(STORAGE_KEY);
     } catch {
-      /* bỏ qua */
+      /* Bỏ qua nếu trình duyệt chặn localStorage */
     }
     setAuth(null);
     if (reason) setError(reason);
+  }, []);
+
+  // Gọi endpoint xác thực qua Next.js Server, tự động chuyển sang GAS Auth nếu môi trường không có server route
+  const callAuthEndpoint = useCallback(async (fetchFn, payload) => {
+    const callDirectGas = async () => {
+      if (!FALLBACK_AUTH_GAS_URL) return null;
+      const res = await fetchFn(FALLBACK_AUTH_GAS_URL, {
+        method: "POST",
+        redirect: "follow",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify(payload),
+      }).catch(() => null);
+      return res?.json().catch(() => null) ?? null;
+    };
+
+    if (!useDirectAuthRef.current && isHttpOrigin()) {
+      try {
+        const res = await fetchFn(AUTH_SERVER_ENDPOINT, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const json = await res.json().catch(() => null);
+        if (res.status === 404 || (!res.ok && !json)) {
+          useDirectAuthRef.current = true;
+        } else {
+          return json;
+        }
+      } catch {
+        useDirectAuthRef.current = true;
+      }
+    }
+
+    return callDirectGas();
   }, []);
 
   // 1. Đọc phiên lưu trong localStorage khi mở trang
@@ -46,13 +91,13 @@ export default function AuthGate({ children }) {
         setAuth(saved);
       }
     } catch {
-      /* bỏ qua */
+      /* Bỏ qua nếu dữ liệu lưu hỏng */
     } finally {
       setReady(true);
     }
   }, []);
 
-  // 2. Bắt mọi lời gọi window.fetch dạng GET của page chính để kiểm tra active
+  // 2. Một useEffect duy nhất ghi đè window.fetch để kiểm soát GET (check active) và POST (giả lập lỗi)
   useEffect(() => {
     if (!auth || typeof window === "undefined") return;
 
@@ -60,28 +105,27 @@ export default function AuthGate({ children }) {
 
     window.fetch = async (input, init) => {
       const url = typeof input === "string" ? input : input?.url || "";
-      const method = String(init?.method || (typeof input !== "string" ? input?.method : "") || "GET").toUpperCase();
+      const method = String(
+        init?.method || (typeof input !== "string" ? input?.method : "") || "GET"
+      ).toUpperCase();
 
-      // Chỉ kiểm soát hàm GET của ứng dụng chính (bỏ qua POST và bỏ qua request tới chính AUTH_GAS_URL)
-      const isAppGet = method === "GET" && url && !url.startsWith(AUTH_GAS_URL);
+      const isAuthRequest =
+        url.startsWith(AUTH_SERVER_ENDPOINT) ||
+        (FALLBACK_AUTH_GAS_URL && url.startsWith(FALLBACK_AUTH_GAS_URL));
 
-      if (isAppGet) {
-        // Gọi bằng origFetch để không bị đệ quy
-        const checkRes = await origFetch(AUTH_GAS_URL, {
-          method: "POST",
-          redirect: "follow",
-          headers: { "Content-Type": "text/plain;charset=utf-8" },
-          body: JSON.stringify({
-            action: "check",
-            username: auth.username,
-            token: auth.token,
-          }),
-        }).catch(() => null);
+      if (method === "POST" && url && !isAuthRequest && simulateErrorRef.current) {
+        throw new Error("Giả lập lỗi gửi API (từ auth_gate)");
+      }
 
-        const checkJson = await checkRes?.json().catch(() => null);
+      if (method === "GET" && url && !isAuthRequest) {
+        const checkJson = await callAuthEndpoint(origFetch, {
+          action: "check",
+          username: auth.username,
+          token: auth.token,
+        });
+
         if (checkJson && (checkJson.status !== "success" || checkJson.active !== true)) {
           forceLogout(checkJson.message || "Tài khoản đã bị khóa (mất trạng thái active).");
-          // Trả về response rỗng để page chính không báo lỗi crash khi đang unmount
           return new Response(JSON.stringify({ status: "error", message: "Unauthorized" }), {
             status: 401,
             headers: { "Content-Type": "application/json" },
@@ -95,29 +139,7 @@ export default function AuthGate({ children }) {
     return () => {
       window.fetch = origFetch;
     };
-  }, [auth, forceLogout]);
-
-  // Chặn mọi POST của page chính khi bật "Giả lập lỗi gửi API" trên thanh điều khiển của AuthGate
-  useEffect(() => {
-    if (!auth || !simulateError || typeof window === "undefined") return;
-
-    const origFetch = window.fetch.bind(window);
-    window.fetch = async (input, init) => {
-      const url = typeof input === "string" ? input : input?.url || "";
-      const method = String(
-        init?.method || (typeof input !== "string" ? input?.method : "") || "GET"
-      ).toUpperCase();
-
-      if (method === "POST" && url && !url.startsWith(AUTH_GAS_URL)) {
-        throw new Error("Giả lập lỗi gửi API (từ AuthGate)");
-      }
-      return origFetch(input, init);
-    };
-
-    return () => {
-      window.fetch = origFetch;
-    };
-  }, [auth, simulateError]);
+  }, [auth, forceLogout, callAuthEndpoint]);
 
   // Xử lý đăng nhập
   const handleLogin = async (e) => {
@@ -134,13 +156,12 @@ export default function AuthGate({ children }) {
 
     setLoading(true);
     try {
-      const res = await fetch(AUTH_GAS_URL, {
-        method: "POST",
-        redirect: "follow",
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify({ action: "login", username: u, password: p }),
+      const json = await callAuthEndpoint(window.fetch.bind(window), {
+        action: "login",
+        username: u,
+        password: p,
       });
-      const json = await res.json().catch(() => null);
+
       if (!json || json.status !== "success" || !json.auth) {
         throw new Error(json?.message || "Đăng nhập thất bại.");
       }
@@ -163,7 +184,9 @@ export default function AuthGate({ children }) {
       <div style={styles.shell}>
         <form onSubmit={handleLogin} style={styles.card}>
           <h2 style={styles.title}>Đăng Nhập Hệ Thống</h2>
-          <p style={styles.sub}>Tài khoản phải có trạng thái <b>active</b> trên Google Sheets</p>
+          <p style={styles.sub}>
+            Tài khoản phải có trạng thái <b>active</b> trên Google Sheets
+          </p>
 
           {error && <div style={styles.errBox}>{error}</div>}
 
@@ -171,7 +194,7 @@ export default function AuthGate({ children }) {
           <input
             type="text"
             autoFocus
-            placeholder="nhập Username"
+            placeholder="Nhập Username..."
             value={username}
             onChange={(e) => setUsername(e.target.value)}
             disabled={loading}
