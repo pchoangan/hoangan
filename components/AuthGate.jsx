@@ -26,7 +26,6 @@ export default function AuthGate({ children }) {
   const [error, setError] = useState("");
 
   // Trạng thái điều khiển trên đầu trang (đưa ra khỏi page chính để giữ page sạch khi xuất bản)
-  const [reloading, setReloading] = useState(false);
   const [simulateError, setSimulateError] = useState(false);
 
   const forceLogout = useCallback((reason = "") => {
@@ -38,38 +37,6 @@ export default function AuthGate({ children }) {
     setAuth(null);
     if (reason) setError(reason);
   }, []);
-
-  // Hàm gọi GAS kiểm tra token & status === "active"
-  const verifySessionActive = useCallback(
-    async (session) => {
-      if (!session?.username || !session?.token) {
-        forceLogout();
-        return false;
-      }
-      try {
-        const res = await fetch(AUTH_GAS_URL, {
-          method: "POST",
-          redirect: "follow",
-          headers: { "Content-Type": "text/plain;charset=utf-8" },
-          body: JSON.stringify({
-            action: "check",
-            username: session.username,
-            token: session.token,
-          }),
-        });
-        const json = await res.json().catch(() => null);
-        if (!json || json.status !== "success" || json.active !== true) {
-          forceLogout(json?.message || "Tài khoản đã bị tắt quyền active hoặc hết phiên.");
-          return false;
-        }
-        return true;
-      } catch {
-        // Nếu rớt mạng tạm thời khi kiểm tra, giữ phiên hiện tại để tránh văng oan
-        return true;
-      }
-    },
-    [forceLogout]
-  );
 
   // 1. Đọc phiên lưu trong localStorage khi mở trang
   useEffect(() => {
@@ -151,22 +118,6 @@ export default function AuthGate({ children }) {
       window.fetch = origFetch;
     };
   }, [auth, simulateError]);
-
-  // Kích hoạt tải lại dữ liệu từ bên ngoài thông qua sự kiện tùy chỉnh hoặc tìm nút Reload hiện có
-  const handleReloadData = useCallback(() => {
-    if (reloading || typeof document === "undefined") return;
-    setReloading(true);
-    try {
-      window.dispatchEvent(new CustomEvent("authgate:reload"));
-      const buttons = Array.from(document.querySelectorAll("button"));
-      const reloadBtn = buttons.find((b) => /reload/i.test(b.textContent || ""));
-      if (reloadBtn && !reloadBtn.disabled) {
-        reloadBtn.click();
-      }
-    } finally {
-      setTimeout(() => setReloading(false), 600);
-    }
-  }, [reloading]);
 
   // Xử lý đăng nhập
   const handleLogin = async (e) => {
@@ -256,30 +207,19 @@ export default function AuthGate({ children }) {
     );
   }
 
-  // Đã đăng nhập -> Render thanh điều khiển gọn (Reload + Giả lập lỗi + Đăng xuất) + children
+  // Đã đăng nhập -> Render thanh điều khiển căn giữa (Giả lập lỗi + Đăng xuất) + children
   return (
     <div style={styles.appWrap}>
       <div style={styles.topBar}>
-        <div style={styles.topLeft}>
-          <button
-            type="button"
-            onClick={handleReloadData}
-            disabled={reloading}
-            style={styles.reloadBtn}
-          >
-            {reloading ? "Đang tải..." : "Reload dữ liệu"}
-          </button>
-
-          <label style={styles.simLabel}>
-            <input
-              type="checkbox"
-              checked={simulateError}
-              onChange={(e) => setSimulateError(e.target.checked)}
-              style={{ width: 15, height: 15, margin: 0, cursor: "pointer" }}
-            />
-            <span>Giả lập lỗi gửi API</span>
-          </label>
-        </div>
+        <label style={styles.simLabel}>
+          <input
+            type="checkbox"
+            checked={simulateError}
+            onChange={(e) => setSimulateError(e.target.checked)}
+            style={{ width: 15, height: 15, margin: 0, cursor: "pointer" }}
+          />
+          <span>Giả lập lỗi gửi API</span>
+        </label>
 
         <button
           type="button"
@@ -378,42 +318,28 @@ const styles = {
   },
   appWrap: {
     position: "relative",
+    width: "100%",
     maxWidth: 1100,
     margin: "0 auto",
-    padding: "12px 12px 0",
+    padding: "10px 8px 0",
+    boxSizing: "border-box",
     overflowX: "hidden",
     fontFamily: "-apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif",
   },
   topBar: {
     display: "flex",
     alignItems: "center",
-    justifyContent: "space-between",
-    gap: 8,
-    minHeight: 36,
-    marginBottom: 8,
-  },
-  topLeft: {
-    display: "flex",
-    alignItems: "center",
+    justifyContent: "center",
     flexWrap: "wrap",
     gap: 8,
-  },
-  reloadBtn: {
-    height: 36,
-    padding: "0 13px",
-    borderRadius: 8,
-    border: "1px solid #cbd5e1",
-    background: "#fff",
-    color: "#1f2937",
-    fontSize: 13.5,
-    fontWeight: 600,
-    cursor: "pointer",
+    minHeight: 34,
+    marginBottom: 8,
   },
   simLabel: {
     display: "inline-flex",
     alignItems: "center",
     gap: 6,
-    height: 36,
+    height: 34,
     padding: "0 11px",
     borderRadius: 8,
     border: "1px solid #d1d5db",
@@ -422,6 +348,7 @@ const styles = {
     fontSize: 13,
     cursor: "pointer",
     userSelect: "none",
+    boxSizing: "border-box",
   },
   logoutBtn: {
     width: 34,
