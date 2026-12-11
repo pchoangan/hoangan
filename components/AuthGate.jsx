@@ -1,9 +1,9 @@
 "use client";
 import { useState, useEffect, useCallback, useRef } from "react";
 
-// Endpoint xác thực qua Next.js Server (ẩn URL GAS khi chạy trên server/Vercel);
-// có fallback về GAS Auth trực tiếp nếu chạy ở môi trường preview tĩnh không có API route.
-const AUTH_SERVER_ENDPOINT = "/api/auth/login-notUSE";
+// Endpoint xác thực qua Next.js Server (nếu có route.js);
+// tự động fallback sang FALLBACK_AUTH_GAS_URL nếu không có server route hoặc chạy tĩnh.
+const AUTH_SERVER_ENDPOINT = "/api/auth/login-notUse";
 const FALLBACK_AUTH_GAS_URL =
   "https://script.google.com/macros/s/AKfycbwWgP0kwNZ8WBxR8MJLBNAIMcVnXsWnj77u5Q2bhpFsGh_GhQ83z2MwwWc0fOjVzqw/exec";
 const STORAGE_KEY = "auth_gate";
@@ -12,11 +12,12 @@ const isHttpOrigin = () =>
   typeof window !== "undefined" && /^https?:$/i.test(window.location?.protocol || "");
 
 /**
- * auth_gate bọc ngoài {children} trong layout.js:
+ * AuthGate bọc ngoài {children} trong layout.js:
  * - Không sửa bất kỳ dòng nào của page chính.
+ * - Hoạt động cả khi CÓ lẫn KHÔNG CÓ app/api/auth/login/route.js (tự động fallback GAS Auth).
  * - Dùng 1 useEffect duy nhất bọc window.fetch để kiểm soát đồng thời:
  *   + GET (trừ request auth): kiểm tra token & status === "active" trên Google Sheets;
- *     nếu mất "active" thì tự động đăng xuất và quay về màn hình Login.
+ *     chỉ logout khi máy chủ xác nhận rõ tài khoản mất "active" hoặc token sai.
  *   + POST (trừ request auth): ném lỗi giả lập khi bật checkbox "Giả lập lỗi gửi API".
  */
 export default function AuthGate({ children }) {
@@ -49,7 +50,7 @@ export default function AuthGate({ children }) {
     if (reason) setError(reason);
   }, []);
 
-  // Gọi endpoint xác thực qua Next.js Server, tự động chuyển sang GAS Auth nếu môi trường không có server route
+  // Gọi xác thực qua /api/auth/login; nếu không có route.js (404 / lỗi server) thì tự fallback sang GAS Auth
   const callAuthEndpoint = useCallback(async (fetchFn, payload) => {
     const callDirectGas = async () => {
       if (!FALLBACK_AUTH_GAS_URL) return null;
@@ -59,7 +60,14 @@ export default function AuthGate({ children }) {
         headers: { "Content-Type": "text/plain;charset=utf-8" },
         body: JSON.stringify(payload),
       }).catch(() => null);
-      return res?.json().catch(() => null) ?? null;
+
+      const json = await res?.json().catch(() => null);
+      if (!json) return null;
+      // Chuẩn hóa cờ active cho cả GAS cũ (chỉ trả { status: "success", auth }) lẫn GAS mới ({ status: "success", active: true })
+      if (json.status === "success" && json.active === undefined) {
+        return { ...json, active: true };
+      }
+      return json;
     };
 
     if (!useDirectAuthRef.current && isHttpOrigin()) {
@@ -70,9 +78,14 @@ export default function AuthGate({ children }) {
           body: JSON.stringify(payload),
         });
         const json = await res.json().catch(() => null);
-        if (res.status === 404 || (!res.ok && !json)) {
+
+        // Nếu dự án không có file app/api/auth/login/route.js (404) hoặc route trả lỗi hệ thống (5xx) -> chuyển sang GAS trực tiếp
+        if (res.status === 404 || res.status >= 500 || (!res.ok && !json)) {
           useDirectAuthRef.current = true;
-        } else {
+        } else if (json) {
+          if (json.status === "success" && json.active === undefined) {
+            return { ...json, active: true };
+          }
           return json;
         }
       } catch {
@@ -113,10 +126,12 @@ export default function AuthGate({ children }) {
         url.startsWith(AUTH_SERVER_ENDPOINT) ||
         (FALLBACK_AUTH_GAS_URL && url.startsWith(FALLBACK_AUTH_GAS_URL));
 
+      // Chặn POST của ứng dụng chính nếu đang bật "Giả lập lỗi gửi API"
       if (method === "POST" && url && !isAuthRequest && simulateErrorRef.current) {
         throw new Error("Giả lập lỗi gửi API (từ auth_gate)");
       }
 
+      // Chặn GET của ứng dụng chính (kể cả khi reload dữ liệu) để kiểm tra active
       if (method === "GET" && url && !isAuthRequest) {
         const checkJson = await callAuthEndpoint(origFetch, {
           action: "check",
@@ -124,7 +139,9 @@ export default function AuthGate({ children }) {
           token: auth.token,
         });
 
-        if (checkJson && (checkJson.status !== "success" || checkJson.active !== true)) {
+        // Chỉ logout khi server/GAS phản hồi rõ ràng là thất bại hoặc active === false
+        // (không đá văng oan nếu checkJson === null do rớt mạng tạm thời)
+        if (checkJson && (checkJson.status === "error" || checkJson.active === false)) {
           forceLogout(checkJson.message || "Tài khoản đã bị khóa (mất trạng thái active).");
           return new Response(JSON.stringify({ status: "error", message: "Unauthorized" }), {
             status: 401,
