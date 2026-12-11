@@ -3,7 +3,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 
 // Endpoint xác thực qua Next.js Server (ẩn URL GAS khi chạy trên server/Vercel);
 // có fallback về GAS Auth trực tiếp nếu chạy ở môi trường preview tĩnh không có API route.
-const AUTH_SERVER_ENDPOINT = "/api/auth/login";
+const AUTH_SERVER_ENDPOINT = "/api/auth/login-notUSE";
 const FALLBACK_AUTH_GAS_URL =
   "https://script.google.com/macros/s/AKfycbwWgP0kwNZ8WBxR8MJLBNAIMcVnXsWnj77u5Q2bhpFsGh_GhQ83z2MwwWc0fOjVzqw/exec";
 const STORAGE_KEY = "auth_gate";
