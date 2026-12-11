@@ -4,13 +4,13 @@ import { NextResponse } from "next/server";
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
 
-// Ưu tiên biến môi trường GAS_AUTH_URL trên Vercel; fallback về URL GAS Auth mới của bạn
+// Ưu tiên biến môi trường GAS_AUTH_URL trên Vercel; fallback về URL GAS Auth mặc định
 const GAS_AUTH_URL =
   process.env.GAS_AUTH_URL ||
   "https://script.google.com/macros/s/AKfycbwWgP0kwNZ8WBxR8MJLBNAIMcVnXsWnj77u5Q2bhpFsGh_GhQ83z2MwwWc0fOjVzqw/exec";
 
 const REQUEST_TIMEOUT_MS = 20000;
-const ALLOWED_ACTIONS = new Set(["login", "verify", "logout"]);
+const ALLOWED_ACTIONS = new Set(["login", "check", "verify", "logout"]);
 
 const NO_STORE_HEADERS = {
   "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
@@ -24,10 +24,10 @@ function jsonResponse(payload, status = 200) {
 
 /**
  * POST /api/auth/login
- * Hỗ trợ:
- *  - action: "login" (mặc định) -> { username, password }
- *  - action: "verify" -> { username, token }
- *  - action: "logout" -> { username, token }
+ * Hỗ trợ đầy đủ:
+ *  - action: "login"            -> { username, password }
+ *  - action: "check" | "verify" -> { username, token }
+ *  - action: "logout"           -> { username, token }
  */
 export async function POST(request) {
   if (!GAS_AUTH_URL) {
@@ -60,7 +60,6 @@ export async function POST(request) {
   const password = String(body?.password ?? "").trim();
   const token = String(body?.token ?? "").trim();
 
-  // Kiểm tra đầu vào theo từng action trước khi gọi sang GAS
   if (action === "login") {
     if (!username || !password) {
       return jsonResponse(
@@ -74,7 +73,7 @@ export async function POST(request) {
         400
       );
     }
-  } else if (action === "verify" || action === "logout") {
+  } else {
     if (!username || !token) {
       return jsonResponse(
         { status: "error", message: "Thiếu username hoặc token xác thực." },
@@ -136,9 +135,18 @@ export async function POST(request) {
 
     if (json.status !== "success") {
       return jsonResponse(
-        { status: "error", message: json.message || "Xác thực thất bại." },
+        {
+          status: "error",
+          active: false,
+          message: json.message || "Xác thực thất bại.",
+        },
         401
       );
+    }
+
+    // Đồng bộ trường active: true cho action "check" / "verify"
+    if (action === "check" || action === "verify") {
+      return jsonResponse({ ...json, active: true }, 200);
     }
 
     return jsonResponse(json, 200);
