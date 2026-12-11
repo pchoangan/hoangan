@@ -2,7 +2,7 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 
 /* ====================== 1. CẤU HÌNH & HẰNG SỐ ====================== */
-const API_ENDPOINT = "/api/google-sheets";
+const API_ENDPOINT = "/api/google-sheets-notUse";
 // Fallback tạm để chạy thử trong môi trường Canvas (không có Next.js API Route);
 // khi chạy trên Next.js/Vercel, ứng dụng luôn ưu tiên API_ENDPOINT ở trên.
 const CANVAS_FALLBACK_GAS_URL =
