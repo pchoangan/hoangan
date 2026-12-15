@@ -5,7 +5,7 @@ import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 const API_ENDPOINT = "/api/google-sheets";
 // URL GAS dùng dự phòng trong Canvas; trên Next.js/Vercel, ứng dụng ưu tiên API_ENDPOINT.
 const CANVAS_FALLBACK_GAS_URL =
-  "https://script.google.com/macros/s/AKfycbyiYjtiysvQGs6D7iCsi8uvZRqut99IdY_WNqQNRa4FPlzAUOnvOgJEMOdSiemkg9Zj/exec";
+  "";
 const ROWS_PER_PAGE = 6;
 const REQUEST_TIMEOUT_MS = 25000;
 const ID_COL = 0;
