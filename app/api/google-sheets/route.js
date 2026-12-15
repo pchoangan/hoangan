@@ -7,8 +7,7 @@ export const maxDuration = 30;
 // Ưu tiên biến môi trường phía server (ẩn hoàn toàn khỏi trình duyệt);
 // có fallback về URL mặc định để dễ kiểm thử cục bộ trước khi cấu hình trên Vercel.
 const GAS_API_URL =
-  process.env.GAS_URL ||
-  "https://script.google.com/macros/s/AKfycbyiYjtiysvQGs6D7iCsi8uvZRqut99IdY_WNqQNRa4FPlzAUOnvOgJEMOdSiemkg9Zj/exec";
+  process.env.GAS_URL ||"";
 
 // Timeout phía server (20s) phải ngắn hơn timeout phía trình duyệt (25s)
 // để client nhận được thông báo lỗi 504 rõ ràng từ proxy khi GAS chậm/chờ khóa.
