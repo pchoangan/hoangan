@@ -1,20 +1,15 @@
 "use client";
 import { useState, useEffect, useCallback, useRef } from "react";
 
-/* =====================================================================================
- * AuthGate + Stale-While-Revalidate (SWR) qua localStorage (Phiên bản nâng cấp)
- * Bọc ngoài {children} trong layout.js. KHÔNG cần sửa page.jsx.
+/*
+ * Bao children bằng cổng đăng nhập và đồng bộ dữ liệu Google Sheets qua cache.
  *
- * Cải tiến chính so với bản trước:
- *  1. Khớp hoàn toàn với page.jsx mới: kích hoạt làm mới qua sự kiện `authgate:reload`
- *     (vẫn giữ fallback tìm nút "Reload dữ liệu" nếu dùng với bản page.jsx cũ).
- *  2. Bổ sung nút "Làm mới" ngay trên thanh điều khiển để người dùng chủ động reload
- *     sau khi nút Reload được rút khỏi page.jsx.
- *  3. Bảo vệ người dùng đang nhập liệu: nếu đang gõ dở trong Form mà nền có dữ liệu mới,
- *     hiện nút "Có dữ liệu mới · Áp dụng" thay vì làm giật trạng thái Form đột ngột.
- *  4. Tự động đồng bộ nền khi quay lại tab (visibilitychange) hoặc có mạng lại (online).
- *  5. Khắc phục kẹt inflightRef theo epoch và thêm timeout cho request đăng nhập/verify.
- * ===================================================================================== */
+ * Luồng dữ liệu:
+ * A. Phiên: localStorage -> auth state/ref -> xác thực hoặc đăng xuất.
+ * B. GET: page -> fetch wrapper -> cache (nếu có), nếu không thì xác thực + tải mạng.
+ * C. POST: page -> fetch wrapper -> gửi mạng -> xóa cache sau khi ghi thành công/lỗi mạng.
+ * D. Làm mới: sự kiện/tab/mạng/nút -> tải nền -> so signature -> cập nhật hoặc báo mới.
+ */
 
 /* ====================== 1. CẤU HÌNH ====================== */
 const AUTH_GAS_URL =
@@ -35,6 +30,7 @@ const SHOW_SIMULATE_ERROR = true;
 const MSG_REVOKED = "Tài khoản đã bị khóa hoặc mất trạng thái active.";
 
 /* ====================== 2. HÀM TIỆN ÍCH ====================== */
+// Cache: signature chỉ tính trên các trường dữ liệu mà page cần hiển thị.
 function hashString(str) {
   let h = 2166136261;
   for (let i = 0; i < str.length; i++) {
@@ -152,6 +148,7 @@ async function postToAuthGas(fetchFn, payload, timeoutMs = AUTH_TIMEOUT_MS) {
 
 /* ====================== 3. COMPONENT ====================== */
 export default function AuthGate({ children }) {
+  // Trạng thái giao diện đăng nhập; authRef là bản đồng bộ để fetch wrapper đọc tức thời.
   const [auth, setAuth] = useState(null);
   const [ready, setReady] = useState(false);
   const [username, setUsername] = useState("");
@@ -159,8 +156,10 @@ export default function AuthGate({ children }) {
   const [showPass, setShowPass] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+
+  // Tùy chọn giả lập lỗi và trạng thái đồng bộ/cache.
   const [simulateError, setSimulateError] = useState(false);
-  const [syncState, setSyncState] = useState("idle"); // idle | syncing | offline | stale
+  const [syncState, setSyncState] = useState("idle"); // idle | syncing | offline
   const [hasNewUpdate, setHasNewUpdate] = useState(false);
 
   const authRef = useRef(null);
@@ -194,7 +193,7 @@ export default function AuthGate({ children }) {
     return Boolean(el.closest("form"));
   }, []);
 
-  /* ---- LUỒNG D: đăng xuất / thu hồi quyền ---- */
+  /* ---- LUỒNG A: đăng xuất / thu hồi quyền, xóa phiên và cache ---- */
   const forceLogout = useCallback(
     (reason = "") => {
       try {
@@ -215,7 +214,7 @@ export default function AuthGate({ children }) {
     [cancelRefresh, setAuthSafe]
   );
 
-  /* ---- Khôi phục phiên khi mở trang ---- */
+  /* ---- LUỒNG A: khôi phục phiên từ localStorage khi mở trang ---- */
   useEffect(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
@@ -237,7 +236,10 @@ export default function AuthGate({ children }) {
     return () => window.removeEventListener("storage", onStorage);
   }, [forceLogout]);
 
-  /* ---- Vá window.fetch MỘT LẦN trước khi page hiển thị ---- */
+  /*
+   * Cài fetch wrapper một lần. Các ref giữ trạng thái mới nhất để wrapper và các
+   * callback nền không phải cài lại mỗi lần React render.
+   */
   useEffect(() => {
     if (typeof window === "undefined") return;
     const original = window.fetch;
@@ -282,6 +284,7 @@ export default function AuthGate({ children }) {
     };
 
     /* ---- Kích hoạt page.jsx nạp lại dữ liệu từ cache mới (không remount) ---- */
+    // Chuyển kết quả tải nền vào page qua nút cũ hoặc sự kiện chuẩn.
     const triggerPageReload = () => {
       if (!authRef.current) return false;
       if (hasPendingErrors()) return false;
@@ -310,6 +313,7 @@ export default function AuthGate({ children }) {
       triggerPageReload();
     };
 
+    // Trì hoãn áp dụng khi người dùng đang nhập form để tránh mất thao tác.
     const scheduleRefresh = () => {
       if (refreshTimerRef.current) return;
       let tries = 0;
@@ -339,7 +343,7 @@ export default function AuthGate({ children }) {
       refreshTimerRef.current = setTimeout(attempt, 0);
     };
 
-    /* ---- Tải nền + xác thực active ---- */
+    /* ---- LUỒNG D: xác thực + tải nền, so signature rồi lên lịch áp dụng ---- */
     const backgroundRevalidate = (force = false) => {
       const a = authRef.current;
       if (!a) return;
@@ -386,7 +390,10 @@ export default function AuthGate({ children }) {
 
     revalidateFnRef.current = backgroundRevalidate;
 
-    /* ---- LUỒNG A: xử lý GET dữ liệu ---- */
+    /*
+     * LUỒNG B: GET dùng cache-first để trả dữ liệu nhanh. Cache cũ được revalidate
+     * nền; nếu chưa có cache thì xác thực và tải dữ liệu trước khi trả response.
+     */
     const handleRead = async (input, init) => {
       const cached = readDataCache();
 
@@ -427,7 +434,7 @@ export default function AuthGate({ children }) {
       }
     };
 
-    /* ---- LUỒNG C: xử lý POST ---- */
+    /* ---- LUỒNG C: POST gửi thay đổi lên mạng rồi vô hiệu hóa cache ---- */
     const invalidateCache = () => {
       epochRef.current += 1;
       inflightEpochRef.current = 0;
@@ -469,7 +476,7 @@ export default function AuthGate({ children }) {
     };
   }, [forceLogout, cancelRefresh, isUserTypingInForm]);
 
-  /* ---- Tự động đồng bộ lại khi quay lại tab hoặc khi có mạng trở lại ---- */
+  /* ---- LUỒNG D: kích hoạt tải nền khi người dùng quay lại tab/có mạng ---- */
   useEffect(() => {
     if (!auth) return;
 
@@ -494,7 +501,7 @@ export default function AuthGate({ children }) {
     };
   }, [auth]);
 
-  /* ---- Xử lý đăng nhập ---- */
+  /* ---- LUỒNG A: gửi thông tin đăng nhập, lưu phiên và đồng bộ auth state/ref ---- */
   const handleLogin = async (e) => {
     e.preventDefault();
     if (loading) return;
@@ -558,57 +565,87 @@ export default function AuthGate({ children }) {
   /* ---- Màn hình đăng nhập ---- */
   if (!auth) {
     return (
-      <div style={styles.shell}>
-        <form onSubmit={handleLogin} style={styles.card}>
+      <div className="auth-shell" style={styles.shell}>
+        <style>{LOGIN_EFFECTS_CSS}</style>
+        <form onSubmit={handleLogin} className="auth-card" style={styles.card}>
           <h2 style={styles.title}>Đăng Nhập Hệ Thống</h2>
           <p style={styles.sub}>
             Tài khoản phải có trạng thái <b>active</b> trên Google Sheets
           </p>
 
-          {error && <div style={styles.errBox}>{error}</div>}
+          {error && <div className="auth-login-error" style={styles.errBox} role="alert">{error}</div>}
 
-          <label style={styles.label}>Tên đăng nhập</label>
-          <input
-            type="text"
-            autoComplete="username"
-            autoCapitalize="none"
-            autoFocus
-            placeholder="Nhập Username..."
-            value={username}
-            onChange={(e) => {
-              setUsername(e.target.value);
-              if (error) setError("");
-            }}
-            disabled={loading}
-            style={styles.input}
-          />
-
-          <label style={styles.label}>Mật khẩu</label>
-          <div style={{ position: "relative", marginBottom: 14 }}>
+          <div className="auth-field">
             <input
+              id="auth-username"
+              type="text"
+              autoComplete="username"
+              autoCapitalize="none"
+              autoFocus
+              placeholder=" "
+              value={username}
+              onChange={(e) => {
+                setUsername(e.target.value);
+                if (error) setError("");
+              }}
+              disabled={loading}
+              style={styles.input}
+            />
+            <label htmlFor="auth-username" className="auth-floating-label">Tên đăng nhập</label>
+          </div>
+
+          <div className="auth-field auth-password-field">
+            <input
+              id="auth-password"
               type={showPass ? "text" : "password"}
               autoComplete="current-password"
-              placeholder="Nhập mật khẩu..."
+              placeholder=" "
               value={password}
               onChange={(e) => {
                 setPassword(e.target.value);
                 if (error) setError("");
               }}
               disabled={loading}
-              style={{ ...styles.input, marginBottom: 0, paddingRight: 64 }}
+              style={styles.input}
             />
+            <label htmlFor="auth-password" className="auth-floating-label">Mật khẩu</label>
             <button
               type="button"
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setShowPass((prev) => !prev)}
               disabled={loading}
-              style={styles.eyeBtn}
+              className="auth-eye-btn"
+              aria-label={showPass ? "Ẩn mật khẩu" : "Hiện mật khẩu"}
             >
-              {showPass ? "Ẩn" : "Hiện"}
+              <svg
+                aria-hidden="true"
+                width="20"
+                height="20"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                {showPass ? (
+                  <>
+                    <path d="M3 3l18 18" />
+                    <path d="M10.6 10.6a2 2 0 002.8 2.8" />
+                    <path d="M9.9 5.2A10.7 10.7 0 0112 5c5.5 0 9 7 9 7a15.6 15.6 0 01-3.1 3.8" />
+                    <path d="M6.2 6.2C3.9 7.7 2 12 2 12s3.5 7 10 7a10.5 10.5 0 004.1-.8" />
+                  </>
+                ) : (
+                  <>
+                    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </>
+                )}
+              </svg>
             </button>
           </div>
 
-          <button type="submit" disabled={loading} style={styles.submitBtn}>
+          <button type="submit" disabled={loading} className="auth-submit" style={styles.submitBtn}>
             {loading ? "Đang đăng nhập..." : "Đăng nhập"}
           </button>
         </form>
@@ -710,6 +747,137 @@ export default function AuthGate({ children }) {
 }
 
 /* ====================== 4. STYLE ====================== */
+const LOGIN_EFFECTS_CSS = `
+  @keyframes authgate-card-enter {
+    from { opacity: 0; transform: translateY(16px) scale(.985); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  @keyframes authgate-orb-float {
+    0%, 100% { transform: translate3d(0, 0, 0); }
+    50% { transform: translate3d(10px, -12px, 0); }
+  }
+  @keyframes authgate-error-shake {
+    25% { transform: translateX(-4px); }
+    75% { transform: translateX(4px); }
+  }
+  .auth-shell {
+    isolation: isolate;
+    overflow: hidden;
+    background: radial-gradient(circle at 20% 20%, #d1fae5 0, transparent 34%),
+      radial-gradient(circle at 80% 75%, #dbeafe 0, transparent 36%), #f1f5f9 !important;
+  }
+  .auth-shell::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    width: 280px;
+    height: 280px;
+    top: 8%;
+    right: 12%;
+    border-radius: 50%;
+    background: rgba(4, 170, 109, .08);
+    filter: blur(2px);
+    animation: authgate-orb-float 7s ease-in-out infinite;
+  }
+  .auth-card {
+    position: relative;
+    z-index: 0;
+    animation: authgate-card-enter .45s cubic-bezier(.2, .75, .25, 1) both;
+    transition: transform .22s ease, box-shadow .22s ease;
+  }
+  .auth-card:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 18px 38px rgba(15, 23, 42, .12) !important;
+  }
+  .auth-field {
+    position: relative;
+    margin: 18px 0 14px;
+  }
+  .auth-field input {
+    width: 100%;
+    height: 54px !important;
+    margin: 0 !important;
+    padding: 18px 12px 6px !important;
+    border: 1px solid #cbd5e1 !important;
+    border-radius: 9px;
+    background: #fff;
+    font: inherit;
+    transition: border-color .18s ease, box-shadow .18s ease;
+  }
+  .auth-field input:focus {
+    outline: none;
+    border-color: #04aa6d !important;
+    box-shadow: 0 0 0 3px rgba(4, 170, 109, .15);
+  }
+  .auth-floating-label {
+    position: absolute;
+    top: 50%;
+    left: 12px;
+    transform: translateY(-50%);
+    color: #64748b;
+    font-size: 14px;
+    line-height: 1;
+    padding: 0 4px;
+    background: #fff;
+    pointer-events: none;
+    transition: top .16s ease, transform .16s ease, color .16s ease, font-size .16s ease;
+  }
+  .auth-field input:focus + .auth-floating-label,
+  .auth-field input:not(:placeholder-shown) + .auth-floating-label {
+    top: 0;
+    transform: translateY(-50%);
+    color: #047857;
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .auth-password-field input {
+    padding-right: 64px !important;
+  }
+  .auth-eye-btn {
+    position: absolute;
+    top: 10px !important;
+    right: 6px;
+    height: 32px;
+    width: 34px;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: #475569;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: background .16s ease, color .16s ease;
+  }
+  .auth-eye-btn:hover:not(:disabled) {
+    background: #f1f5f9;
+    color: #047857;
+  }
+  .auth-submit {
+    transition: transform .16s ease, box-shadow .16s ease, background .16s ease !important;
+  }
+  .auth-submit:hover:not(:disabled) {
+    transform: translateY(-1px);
+    box-shadow: 0 6px 14px rgba(4, 170, 109, .22);
+    background: #038d5a !important;
+  }
+  .auth-submit:active:not(:disabled) {
+    transform: translateY(0);
+    box-shadow: none;
+  }
+  .auth-login-error {
+    animation: authgate-error-shake .25s ease-in-out;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .auth-shell::before, .auth-card, .auth-field input, .auth-floating-label,
+    .auth-eye-btn, .auth-submit, .auth-login-error {
+      animation: none !important;
+      transition: none !important;
+    }
+  }
+`;
+
 const styles = {
   shell: {
     minHeight: "100vh",
@@ -751,35 +919,9 @@ const styles = {
     color: "#991b1b",
     fontSize: 13.5,
   },
-  label: {
-    display: "block",
-    fontSize: 13.5,
-    fontWeight: 600,
-    color: "#334155",
-    marginBottom: 5,
-  },
   input: {
-    width: "100%",
-    height: 42,
-    padding: "0 12px",
-    marginBottom: 14,
-    borderRadius: 8,
-    border: "1px solid #cbd5e1",
     fontSize: 15,
     boxSizing: "border-box",
-  },
-  eyeBtn: {
-    position: "absolute",
-    right: 6,
-    top: 5,
-    height: 32,
-    padding: "0 8px",
-    border: "none",
-    background: "transparent",
-    color: "#475569",
-    fontSize: 12.5,
-    fontWeight: 600,
-    cursor: "pointer",
   },
   submitBtn: {
     width: "100%",
