@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 
-//const SCRIPT_URL = process.env.GOOGLE_SCRIPT_URL;
-const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxejicC-DhVc40W78Y9_kveg_jVru4TPrXGtUun7L1VHDOa8kUCeYvOjc1DCWIAlw/exec";
+const SCRIPT_URL = process.env.GAS_URL;
+//const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxejicC-DhVc40W78Y9_kveg_jVru4TPrXGtUun7L1VHDOa8kUCeYvOjc1DCWIAlw/exec";
 
 
 export async function GET() {
